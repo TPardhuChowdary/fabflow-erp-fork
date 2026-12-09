@@ -8,6 +8,11 @@ import {
 import { X } from "lucide-react";
 import type React from "react";
 
+import { HighlightedNotes } from "../lib/documentRenderers";
+import {
+  effectiveQuotationTerms,
+  highlightedNotes,
+} from "../lib/termsConditions";
 import { useStore } from "../store";
 import type { Customer, Quotation } from "../types";
 
@@ -21,9 +26,6 @@ interface Props {
 }
 
 const fmt = (n: number) => `₹${n.toLocaleString("en-IN")}`;
-
-const DEFAULT_TERMS =
-  "1. Quotation valid for 15 days from date of issue.\n2. Taxes applicable as per GST norms.\n3. Subject to local jurisdiction.";
 
 function amountToWords(amount: number): string {
   const ones = [
@@ -125,10 +127,7 @@ export function QuotationPrintView({
 
   return (
     <Dialog open={open} onOpenChange={onClose}>
-      <DialogContent
-        size="preview"
-        data-ocid="quotation-print.dialog"
-      >
+      <DialogContent size="preview" data-ocid="quotation-print.dialog">
         <DialogHeader className="no-print">
           <DialogTitle>Quotation Preview</DialogTitle>
         </DialogHeader>
@@ -537,6 +536,10 @@ export function QuotationPrintView({
             </span>
           </div>
 
+          <HighlightedNotes
+            text={highlightedNotes(quotation.notes, quotation.terms)}
+          />
+
           {/* ===== BANK DETAILS + TERMS ===== */}
           <div
             style={{
@@ -603,7 +606,7 @@ export function QuotationPrintView({
                   whiteSpace: "pre-line",
                 }}
               >
-                {(quotation as any).notes || quotation.terms || DEFAULT_TERMS}
+                {effectiveQuotationTerms(quotation.terms)}
               </div>
             </div>
           </div>

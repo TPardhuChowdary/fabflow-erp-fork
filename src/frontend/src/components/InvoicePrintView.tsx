@@ -13,6 +13,9 @@ import {
   type RelatedDocument,
   getInvoiceRelatedDocumentsRemote,
 } from "../lib/documentConversionApi";
+import { HighlightedNotes } from "../lib/documentRenderers";
+import { referenceDateLabel, referenceLabel } from "../lib/invoiceReferences";
+import { effectiveInvoiceTerms } from "../lib/termsConditions";
 import { useStore } from "../store";
 import type { Customer, Invoice } from "../types";
 import { EwayBillIndicator } from "./EwayBillIndicator";
@@ -37,9 +40,6 @@ interface Props {
 }
 
 const fmt = (n: number) => `₹${n.toLocaleString("en-IN")}`;
-
-const DEFAULT_TERMS =
-  "1. Payment due within 30 days of invoice date.\n2. Goods once sold are not returnable.\n3. Subject to local jurisdiction.";
 
 function amountToWords(amount: number): string {
   const ones = [
@@ -170,8 +170,10 @@ export function InvoicePrintView({
   const accountNumber = settings.accountNumber || bankDetails?.accountNo || "";
   const ifscCode = settings.ifscCode || bankDetails?.ifsc || "";
   const bankBranch = settings.bankBranch || bankDetails?.branch || "";
-  const terms =
-    invoice.termsAndConditions || settings.companyTerms || DEFAULT_TERMS;
+  const terms = effectiveInvoiceTerms(
+    invoice.termsAndConditions,
+    settings.companyTerms,
+  );
   const declaration =
     settings.companyDeclaration ||
     "We declare that this invoice shows the actual price of the goods/services described and that all particulars are true and correct.";
@@ -369,14 +371,24 @@ export function InvoicePrintView({
                       key={po.id}
                       style={{ fontSize: "11px", color: "#444" }}
                     >
-                      <strong>PO No:</strong> {po.poNumber}
-                      {po.poDate ? ` (${po.poDate})` : ""}
+                      <strong>{referenceLabel(po)}:</strong> {po.poNumber}
+                      {po.poDate && (
+                        <>
+                          {" | "}
+                          <strong>{referenceDateLabel(po)}:</strong> {po.poDate}
+                        </>
+                      )}
                     </div>
                   ))
                 : invoice.poNumber && (
                     <div style={{ fontSize: "11px", color: "#444" }}>
                       <strong>PO No:</strong> {invoice.poNumber}
-                      {invoice.poDate ? ` (${invoice.poDate})` : ""}
+                      {invoice.poDate && (
+                        <>
+                          {" | "}
+                          <strong>PO Date:</strong> {invoice.poDate}
+                        </>
+                      )}
                     </div>
                   )}
               {invoice.deliveryVehicleNo && (
@@ -426,6 +438,7 @@ export function InvoicePrintView({
                     color: "#555",
                     marginTop: "3px",
                     lineHeight: "1.5",
+                    whiteSpace: "pre-line",
                   }}
                 >
                   {buyerAddress}
@@ -474,19 +487,23 @@ export function InvoicePrintView({
                   marginBottom: "6px",
                 }}
               >
-                Delivery Details
+                Ship To
               </div>
               <div
-                style={{ fontSize: "11px", color: "#444", lineHeight: "1.8" }}
+                style={{ fontWeight: "700", fontSize: "13px", color: "#111" }}
               >
-                {invoice.deliveryDestination && (
-                  <div>
-                    <strong>Destination:</strong> {invoice.deliveryDestination}
-                  </div>
-                )}
-                {!invoice.deliveryDestination && (
-                  <span style={{ color: "#aaa" }}>—</span>
-                )}
+                {customer?.name || "\u2014"}
+              </div>
+              <div
+                style={{
+                  fontSize: "11px",
+                  color: "#555",
+                  marginTop: "3px",
+                  lineHeight: "1.5",
+                  whiteSpace: "pre-line",
+                }}
+              >
+                {invoice.deliveryDestination || buyerAddress || "\u2014"}
               </div>
             </div>
           </div>
@@ -717,6 +734,8 @@ export function InvoicePrintView({
               {amountToWords(invoice.totalAmount ?? 0)}
             </span>
           </div>
+
+          <HighlightedNotes text={invoice.notes?.trim()} />
 
           {/* ===== BANK DETAILS + TERMS ===== */}
           <div

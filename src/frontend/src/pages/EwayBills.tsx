@@ -28,6 +28,7 @@ import {
 import { useMemo, useState } from "react";
 import { useAuth } from "../AuthContext";
 import { EWAY_BILL_THRESHOLD } from "../components/EwayBillIndicator";
+import { EwayBillManager } from "../components/EwayBillManager";
 import { canView } from "../permissions";
 import { useStore } from "../store";
 import type { Invoice } from "../types";
@@ -48,6 +49,7 @@ export function EwayBills({ onViewInvoice }: EwayBillsProps) {
   const { invoices, customers } = useStore();
   const [search, setSearch] = useState("");
   const [mode, setMode] = useState<FilterMode>("attached");
+  const [managingId, setManagingId] = useState<string | null>(null);
 
   const customerName = (customerId: string) =>
     customers.find((c) => c.id === customerId)?.name || "—";
@@ -169,6 +171,7 @@ export function EwayBills({ onViewInvoice }: EwayBillsProps) {
                 customerLabel={customerName(inv.customerId)}
                 fmt={fmt}
                 onViewInvoice={onViewInvoice}
+                onManage={() => setManagingId(inv.id)}
               />
             ))}
           </div>
@@ -218,14 +221,25 @@ export function EwayBills({ onViewInvoice }: EwayBillsProps) {
                         )}
                       </TableCell>
                       <TableCell>
-                        <button
-                          type="button"
-                          className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
-                          onClick={() => onViewInvoice(inv.id)}
-                          data-ocid="eway-bills.view_invoice_button"
-                        >
-                          View Invoice <ExternalLink className="w-3.5 h-3.5" />
-                        </button>
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-1 text-sm text-primary hover:underline"
+                            onClick={() => setManagingId(inv.id)}
+                            data-ocid="eway-bills.manage_button"
+                          >
+                            Manage
+                          </button>
+                          <button
+                            type="button"
+                            className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+                            onClick={() => onViewInvoice(inv.id)}
+                            data-ocid="eway-bills.view_invoice_button"
+                          >
+                            View Invoice{" "}
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </TableCell>
                     </TableRow>
                   );
@@ -235,6 +249,10 @@ export function EwayBills({ onViewInvoice }: EwayBillsProps) {
           </div>
         </>
       )}
+      <EwayBillManager
+        invoiceId={managingId}
+        onClose={() => setManagingId(null)}
+      />
     </div>
   );
 }
@@ -244,11 +262,13 @@ function EwayBillCard({
   customerLabel,
   fmt,
   onViewInvoice,
+  onManage,
 }: {
   invoice: Invoice;
   customerLabel: string;
   fmt: (n: number) => string;
   onViewInvoice: (invoiceId: string) => void;
+  onManage: () => void;
 }) {
   const ewayBillDoc = invoice.ewayBillDocument;
   return (
@@ -282,14 +302,24 @@ function EwayBillCard({
             Missing
           </Badge>
         )}
-        <button
-          type="button"
-          className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
-          onClick={() => onViewInvoice(invoice.id)}
-          data-ocid="eway-bills.view_invoice_button"
-        >
-          View Invoice <ExternalLink className="w-3.5 h-3.5" />
-        </button>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            className="text-sm text-primary hover:underline"
+            onClick={onManage}
+            data-ocid="eway-bills.manage_button"
+          >
+            Manage
+          </button>
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+            onClick={() => onViewInvoice(invoice.id)}
+            data-ocid="eway-bills.view_invoice_button"
+          >
+            View Invoice <ExternalLink className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
     </div>
   );

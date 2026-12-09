@@ -1,6 +1,6 @@
 import { Badge } from "@/components/ui/badge";
 import { openAttachmentPreview } from "@/lib/utils";
-import type { Invoice, PurchaseAttachment } from "@/types";
+import type { EwayBillDocument, Invoice, PurchaseAttachment } from "@/types";
 import { AlertTriangle, CheckCircle2, Loader2, Paperclip } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
@@ -8,6 +8,7 @@ import { useAuth } from "../AuthContext";
 import { updateInvoiceEwayBillRemote } from "../lib/invoicesApi";
 import { canEdit } from "../permissions";
 import { useStore } from "../store";
+import { EwayBillManager } from "./EwayBillManager";
 
 // Exported so any other view that needs the same ₹50,000 rule (e.g. the
 // central E-Way Bills repository's "Missing" filter) imports this one
@@ -25,7 +26,7 @@ interface Props {
    * document is attached (attachment status always comes from the
    * persisted record, never from this number). */
   totalAmount: number;
-  ewayBillDocument?: PurchaseAttachment;
+  ewayBillDocument?: EwayBillDocument;
   /** Lets a caller holding its own copy of the invoice (e.g. the Edit
    * form's local state) stay in sync after a successful attach, so it
    * doesn't keep showing "required" from stale local state. */
@@ -51,6 +52,7 @@ export function EwayBillIndicator({
 }: Props) {
   const updateInvoice = useStore((s) => s.updateInvoice);
   const [isUploading, setIsUploading] = useState(false);
+  const [managing, setManaging] = useState(false);
   const { currentUser } = useAuth();
   // Gate the Attach control on real edit permission - RLS already rejects
   // the write server-side either way (verified: a view-only user's PATCH
@@ -62,23 +64,43 @@ export function EwayBillIndicator({
 
   if (ewayBillDocument) {
     return (
-      <button
-        type="button"
-        onClick={() => {
-          if (!openAttachmentPreview(ewayBillDocument.ref)) {
-            toast.error("File not available");
-          }
-        }}
-        className={className}
-        data-ocid="invoices.eway_bill.attached_badge"
-      >
-        <Badge
-          variant="outline"
-          className="gap-1 bg-success/10 text-success border-success/30 cursor-pointer hover:bg-success/20"
+      <span className={`inline-flex items-center gap-2 ${className ?? ""}`}>
+        <button
+          type="button"
+          onClick={() => {
+            if (!openAttachmentPreview(ewayBillDocument.ref)) {
+              toast.error("File not available");
+            }
+          }}
+          data-ocid="invoices.eway_bill.attached_badge"
         >
-          <CheckCircle2 className="w-3 h-3" /> E-Way Bill Attached
-        </Badge>
-      </button>
+          <Badge
+            variant="outline"
+            className="gap-1 bg-success/10 text-success border-success/30 cursor-pointer hover:bg-success/20"
+          >
+            <CheckCircle2 className="w-3 h-3" /> E-Way Bill Attached
+            {ewayBillDocument.ewayBillNo
+              ? ` · ${ewayBillDocument.ewayBillNo}`
+              : ""}
+          </Badge>
+        </button>
+        {invoiceId && (
+          <button
+            type="button"
+            className="text-xs font-medium text-primary hover:underline"
+            onClick={() => setManaging(true)}
+            data-ocid="invoices.eway_bill.manage_button"
+          >
+            Manage
+          </button>
+        )}
+        {managing && (
+          <EwayBillManager
+            invoiceId={invoiceId ?? null}
+            onClose={() => setManaging(false)}
+          />
+        )}
+      </span>
     );
   }
 

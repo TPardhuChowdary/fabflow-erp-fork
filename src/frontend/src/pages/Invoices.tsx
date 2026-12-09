@@ -7,13 +7,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import {
-  allocateDocumentNumber,
-  extractNumericSuffix,
-  recordManualDocumentNumber,
-  renameDocumentNumber,
-  validateManualNumberEdit,
-} from "@/lib/documentNumbering";
 import { Label } from "@/components/ui/label";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import {
@@ -32,6 +25,13 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  allocateDocumentNumber,
+  extractNumericSuffix,
+  recordManualDocumentNumber,
+  renameDocumentNumber,
+  validateManualNumberEdit,
+} from "@/lib/documentNumbering";
 import {
   Download,
   Pencil,
@@ -59,9 +59,19 @@ import {
   printDocument,
   handleDownload as triggerDownload,
 } from "../lib/documentUtils";
+import { isShipSameAsBill, resolveShipTo } from "../lib/invoiceAddress";
+import { invoiceMatchesReference } from "../lib/invoiceReferences";
+import { poLineView, sumByPoItem } from "../lib/poLines";
+import { effectiveInvoiceTerms } from "../lib/termsConditions";
 
 import { CustomerSelect } from "../components/CustomerSelect";
+import {
+  InvoiceReferences,
+  usePoBalances,
+} from "../components/InvoiceReferences";
 import { ProjectMultiSelect } from "../components/ProjectMultiSelect";
+import { TermsPicker } from "../components/TermsPicker";
+import { useTermsLibrary } from "../hooks/useTermsLibrary";
 import {
   createInvoiceRemote,
   deleteInvoiceRemote,
@@ -113,6 +123,7 @@ const emptyForm = () => ({
   paymentTerms: "30 days",
   deliveryVehicleNo: "",
   deliveryDestination: "",
+  shipToSameAsBill: true,
   purchaseOrders: [] as InvoicePurchaseOrder[],
   invoiceType: "tax" as "tax" | "proforma",
   buyerGstin: "",
@@ -125,6 +136,7 @@ const emptyForm = () => ({
   invoiceNumber: "",
   selectedEmail: "",
   termsAndConditions: "",
+  notes: "",
 });
 
 interface InvoicesProps {
@@ -169,6 +181,7 @@ export function Invoices({
   }
 
   const { currentUser } = useAuth();
+  const termsLibrary = useTermsLibrary();
   const pCreate = canCreate(currentUser, "invoices");
   const pEdit = canEdit(currentUser, "invoices");
   const pDelete = canDelete(currentUser, "invoices");
@@ -184,6 +197,7 @@ export function Invoices({
     projects,
     quotations,
     quotationPurchaseOrders,
+    masterPOs,
     addInvoice,
     updateInvoice,
     deleteInvoice,
@@ -276,6 +290,16 @@ export function Invoices({
     setTimeout(() => win.print(), 300);
   }
   const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null);
+  // Customer-PO line balances come from the database, never a client counter.
+  const ownPoSaved = sumByPoItem(editingInvoice?.lineItems);
+  const poBalances = usePoBalances(
+    open
+      ? form.purchaseOrders
+          .map((r) => r.masterPoId)
+          .filter((id): id is string => !!id)
+      : [],
+    open,
+  );
   const [isSaving, setIsSaving] = useState(false);
   const [deleteInvoiceId, setDeleteInvoiceId] = useState<string | null>(null);
   const deleteInvoiceTarget = (invoices || []).find(
@@ -306,7 +330,7 @@ export function Invoices({
     return (
       (cust?.name.toLowerCase().includes(q) ?? false) ||
       (inv.invNo?.toLowerCase().includes(q) ?? false) ||
-      (inv.poNumber?.toLowerCase().includes(q) ?? false)
+      invoiceMatchesReference(inv, q)
     );
   });
 
@@ -353,6 +377,10 @@ export function Invoices({
       paymentTerms: inv.paymentTerms ?? "30 days",
       deliveryVehicleNo: inv.deliveryVehicleNo ?? "",
       deliveryDestination: inv.deliveryDestination ?? "",
+      shipToSameAsBill: isShipSameAsBill(
+        inv.buyerAddress,
+        inv.deliveryDestination,
+      ),
       // Real one-to-many list (Phase 48). Falls back to the legacy single
       // poNumber/poDate only as defensive belt-and-suspenders — every
       // real invoice already has this backfilled into purchaseOrders by
@@ -383,7 +411,14 @@ export function Invoices({
       // Terms & Conditions fix — load the invoice's own saved snapshot,
       // never the current company default (same openEdit() pattern
       // CompanyPOs.tsx already uses).
-      termsAndConditions: inv.termsAndConditions ?? "",
+      // Seed with the EFFECTIVE text (what this invoice actually prints),
+      // not the raw stored value — a NULL snapshot prints the company/default
+      // conditions, so an empty form here made one added condition replace them.
+      termsAndConditions: effectiveInvoiceTerms(
+        inv.termsAndConditions,
+        settings.companyTerms,
+      ),
+      notes: inv.notes ?? "",
     });
     setEditingInvoice(inv);
     setOpen(true);
@@ -397,6 +432,28 @@ export function Invoices({
         toast.error("Select customer");
         setIsSaving(false);
         return;
+      }
+      // Friendly pre-check; the database (check_po_item_remaining) is the
+      // real guard and also covers concurrent invoices.
+      for (const [itemId, qty] of Object.entries(sumByPoItem(form.lineItems))) {
+        const b = poBalances[itemId];
+        if (!b) continue;
+        const v = poLineView(
+          b.ordered,
+          b.invoiced,
+          ownPoSaved[itemId] ?? 0,
+          qty,
+        );
+        if (v.over) {
+          const desc = form.lineItems.find(
+            (l) => l.masterPoItemId === itemId,
+          )?.desc;
+          toast.error(
+            `"${desc}" exceeds the Customer PO: ${qty} requested, ${v.remaining} remaining.`,
+          );
+          setIsSaving(false);
+          return;
+        }
       }
       // Due Date used to be left blank by default (rendering as an
       // unexplained "—" in the list) unless the user manually filled it
@@ -477,7 +534,9 @@ export function Invoices({
       // atomic rename_document_number RPC after the main save succeeds
       // (see below), same pattern as every other centralized type.
       const invNoChanged =
-        !!editingInvoice && typedInvoiceNumber && typedInvoiceNumber !== editingInvoice.invNo;
+        !!editingInvoice &&
+        typedInvoiceNumber &&
+        typedInvoiceNumber !== editingInvoice.invNo;
       if (invNoChanged && editingInvoice) {
         const validation = validateManualNumberEdit(
           typedInvoiceNumber,
@@ -520,7 +579,11 @@ export function Invoices({
           status: editingInvoice.status,
           paidAmount: editingInvoice.paidAmount,
           deliveryVehicleNo: form.deliveryVehicleNo,
-          deliveryDestination: form.deliveryDestination,
+          deliveryDestination: resolveShipTo(
+            form.shipToSameAsBill,
+            form.buyerAddress,
+            form.deliveryDestination,
+          ),
           // Legacy single-PO fields kept in sync as a snapshot of the
           // first real PO (backward compatibility - never left silently
           // null just because the UI now saves through the list below).
@@ -541,6 +604,7 @@ export function Invoices({
           reminderCount: editingInvoice.reminderCount,
           nextReminderCustomDate: editingInvoice.nextReminderCustomDate,
           termsAndConditions: form.termsAndConditions,
+          notes: form.notes,
         });
 
         if (result.status === "unauthenticated") {
@@ -594,7 +658,11 @@ export function Invoices({
             status: "Unpaid",
             paidAmount: 0,
             deliveryVehicleNo: form.deliveryVehicleNo,
-            deliveryDestination: form.deliveryDestination,
+            deliveryDestination: resolveShipTo(
+              form.shipToSameAsBill,
+              form.buyerAddress,
+              form.deliveryDestination,
+            ),
             poNumber: form.purchaseOrders[0]?.poNumber || "",
             poDate: form.purchaseOrders[0]?.poDate || "",
             purchaseOrders: form.purchaseOrders,
@@ -612,6 +680,7 @@ export function Invoices({
             reminderCount: 0,
             nextReminderCustomDate: null,
             termsAndConditions: form.termsAndConditions,
+            notes: form.notes,
           },
           // usingAutoNumber (computed above) already captures exactly
           // this distinction - true means the field was left as its
@@ -834,7 +903,10 @@ export function Invoices({
               setForm({
                 ...emptyForm(),
                 invoiceNumber: previewInvNo(),
-                termsAndConditions: settings.companyTerms || "",
+                termsAndConditions: effectiveInvoiceTerms(
+                  "",
+                  settings.companyTerms,
+                ),
               });
               setOpen(true);
             }}
@@ -1356,8 +1428,7 @@ export function Invoices({
                       setForm((p) => ({
                         ...p,
                         customerId: v,
-                        deliveryDestination:
-                          p.deliveryDestination || cust?.address || "",
+                        deliveryDestination: cust?.address || "",
                         buyerGstin: cust?.gstin || "",
                         buyerAddress: cust?.address || "",
                         buyerStateName: cust?.stateName || "",
@@ -1368,6 +1439,96 @@ export function Invoices({
                     className="mt-1 w-full"
                     data-ocid="invoices.form.customer.select"
                   />
+                </div>
+                {/* Bill To / Ship To — invoice-level snapshots only; the
+                    customer's own permanent address is never written. Ship
+                    To is stored in invoices.delivery_destination; "same as
+                    Bill To" is derived on load (see lib/invoiceAddress.ts). */}
+                <div className="col-span-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <Label className="text-xs">Bill To Address</Label>
+                    <textarea
+                      data-ocid="invoices.form.billTo.textarea"
+                      className="mt-1 w-full text-sm border rounded p-2 min-h-[64px] resize-none bg-background"
+                      placeholder="Billing address"
+                      value={form.buyerAddress}
+                      onChange={(e) =>
+                        setForm((p) => ({ ...p, buyerAddress: e.target.value }))
+                      }
+                    />
+                  </div>
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <Label className="text-xs">Ship To Address</Label>
+                      <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer">
+                        <input
+                          type="checkbox"
+                          data-ocid="invoices.form.shipToSame.checkbox"
+                          checked={form.shipToSameAsBill}
+                          onChange={(e) =>
+                            setForm((p) => ({
+                              ...p,
+                              shipToSameAsBill: e.target.checked,
+                              deliveryDestination:
+                                p.deliveryDestination || p.buyerAddress,
+                            }))
+                          }
+                        />
+                        Same as Bill To
+                      </label>
+                    </div>
+                    {!form.shipToSameAsBill &&
+                      (() => {
+                        const saved =
+                          (customers || []).find(
+                            (c) => c.id === form.customerId,
+                          )?.deliveryAddresses ?? [];
+                        if (saved.length === 0) return null;
+                        return (
+                          <select
+                            className="mt-1 flex h-8 w-full rounded-md border border-input bg-background px-2 py-1 text-xs"
+                            value=""
+                            onChange={(e) => {
+                              const a = saved.find(
+                                (x) => x.id === e.target.value,
+                              );
+                              if (a)
+                                setForm((p) => ({
+                                  ...p,
+                                  deliveryDestination: a.address,
+                                }));
+                            }}
+                            data-ocid="invoices.form.shipToSaved.select"
+                          >
+                            <option value="">
+                              Use a saved delivery address…
+                            </option>
+                            {saved.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.label}
+                              </option>
+                            ))}
+                          </select>
+                        );
+                      })()}
+                    <textarea
+                      data-ocid="invoices.form.shipTo.textarea"
+                      className="mt-1 w-full text-sm border rounded p-2 min-h-[64px] resize-none bg-background disabled:opacity-60"
+                      placeholder="Shipping / delivery address"
+                      disabled={form.shipToSameAsBill}
+                      value={
+                        form.shipToSameAsBill
+                          ? form.buyerAddress
+                          : form.deliveryDestination
+                      }
+                      onChange={(e) =>
+                        setForm((p) => ({
+                          ...p,
+                          deliveryDestination: e.target.value,
+                        }))
+                      }
+                    />
+                  </div>
                 </div>
                 {/* Email selector — shown when customer has emails[] */}
                 {(() => {
@@ -1470,114 +1631,28 @@ export function Invoices({
                     }
                   />
                 </div>
-                <div>
-                  <Label className="text-xs">Delivery Destination</Label>
-                  <Input
-                    data-ocid="invoices.form.deliveryDestination.input"
-                    className="mt-1 h-8 text-sm"
-                    placeholder="Delivery address"
-                    value={form.deliveryDestination}
-                    onChange={(e) =>
-                      setForm((p) => ({
-                        ...p,
-                        deliveryDestination: e.target.value,
-                      }))
-                    }
-                  />
-                </div>
-                {/* Invoice multi-PO feature (see chat) — replaces the old
-                    single PO Number/PO Date pair with a real add/remove
-                    list, one invoice → many Customer POs. Each row is
-                    plain poNumber/poDate text unless it was auto-filled
-                    from a real QuotationPurchaseOrder record above (see
-                    the quotation Select's onValueChange), in which case
-                    quotationPurchaseOrderId carries the real link. */}
-                <div className="col-span-3">
-                  <Label className="text-xs">Purchase Orders</Label>
-                  <div className="mt-1 space-y-1.5">
-                    {form.purchaseOrders.length === 0 && (
-                      <p className="text-xs text-muted-foreground italic">
-                        No purchase orders added.
-                      </p>
-                    )}
-                    {form.purchaseOrders.map((po, idx) => (
-                      <div key={po.id} className="flex items-center gap-2">
-                        <Input
-                          data-ocid={`invoices.form.po.${idx}.number`}
-                          className="h-8 text-sm flex-1"
-                          placeholder="Customer PO number"
-                          value={po.poNumber}
-                          onChange={(e) =>
-                            setForm((p) => ({
-                              ...p,
-                              purchaseOrders: p.purchaseOrders.map((x, i) =>
-                                i === idx
-                                  ? { ...x, poNumber: e.target.value }
-                                  : x,
-                              ),
-                            }))
-                          }
-                        />
-                        <Input
-                          data-ocid={`invoices.form.po.${idx}.date`}
-                          type="date"
-                          className="h-8 text-sm basis-40 shrink-0"
-                          value={po.poDate ?? ""}
-                          onChange={(e) =>
-                            setForm((p) => ({
-                              ...p,
-                              purchaseOrders: p.purchaseOrders.map((x, i) =>
-                                i === idx
-                                  ? { ...x, poDate: e.target.value }
-                                  : x,
-                              ),
-                            }))
-                          }
-                        />
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="h-8 w-8 p-0 text-muted-foreground hover:text-destructive"
-                          onClick={() =>
-                            setForm((p) => ({
-                              ...p,
-                              purchaseOrders: p.purchaseOrders.filter(
-                                (_, i) => i !== idx,
-                              ),
-                            }))
-                          }
-                          aria-label="Remove PO"
-                          data-ocid={`invoices.form.po.${idx}.remove`}
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </Button>
-                      </div>
-                    ))}
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className="h-7 text-xs"
-                      onClick={() =>
-                        setForm((p) => ({
-                          ...p,
-                          purchaseOrders: [
-                            ...p.purchaseOrders,
-                            {
-                              id: crypto.randomUUID(),
-                              poNumber: "",
-                              poDate: "",
-                            },
-                          ],
-                        }))
-                      }
-                      data-ocid="invoices.form.po.add"
-                    >
-                      <Plus className="w-3.5 h-3.5 mr-1" /> Add PO
-                    </Button>
-                  </div>
-                </div>
+                <InvoiceReferences
+                  references={form.purchaseOrders}
+                  lineItems={form.lineItems}
+                  customerId={form.customerId}
+                  masterPOs={masterPOs || []}
+                  ownSaved={ownPoSaved}
+                  balances={poBalances}
+                  onChange={(patch) =>
+                    setForm((p) => ({
+                      ...p,
+                      ...(patch.purchaseOrders
+                        ? { purchaseOrders: patch.purchaseOrders }
+                        : {}),
+                      ...(patch.lineItems
+                        ? { lineItems: patch.lineItems }
+                        : {}),
+                      ...(patch.projectId && !p.projectId
+                        ? { projectId: patch.projectId }
+                        : {}),
+                    }))
+                  }
+                />
                 <div>
                   <Label className="text-xs">Reminder Frequency</Label>
                   <Select
@@ -1867,24 +1942,32 @@ export function Invoices({
                   </div>
                 </div>
               </div>
-              {/* Terms & Conditions fix — per-invoice snapshot, same
-                  pattern as CompanyPOs.tsx's Terms & Conditions field.
-                  Pre-filled from settings.companyTerms only at "New
-                  Invoice" time (see onClick above); editing here never
-                  touches the company default. */}
-              <div>
-                <Label>Terms & Conditions</Label>
+              {/* Highlighted Notes / Special Instructions — separate from T&C,
+                  printed in a highlighted box on the invoice. */}
+              <div className="mt-3">
+                <Label>Notes / Special Instructions</Label>
                 <Textarea
-                  data-ocid="invoices.form.terms.textarea"
+                  data-ocid="invoices.form.notes.textarea"
                   rows={3}
-                  value={form.termsAndConditions}
+                  value={form.notes}
                   onChange={(e) =>
-                    setForm((p) => ({
-                      ...p,
-                      termsAndConditions: e.target.value,
-                    }))
+                    setForm((p) => ({ ...p, notes: e.target.value }))
                   }
-                  placeholder="Payment terms, warranty, delivery conditions, etc."
+                  placeholder="Printed prominently on the invoice, separate from Terms & Conditions"
+                />
+              </div>
+              {/* Per-invoice T&C snapshot: pick from the company library;
+                  editing the library never rewrites an issued invoice. */}
+              <div className="mt-3">
+                <TermsPicker
+                  ocid="invoices.form.terms"
+                  value={form.termsAndConditions}
+                  onChange={(v) =>
+                    setForm((p) => ({ ...p, termsAndConditions: v }))
+                  }
+                  library={termsLibrary.library}
+                  canEditLibrary={termsLibrary.canEditLibrary}
+                  onAddToLibrary={termsLibrary.addToLibrary}
                 />
               </div>
             </div>

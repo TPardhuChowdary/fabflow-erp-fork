@@ -39,6 +39,7 @@ import { MachineDetail } from "./pages/MachineDetail";
 import { MachineRevenue } from "./pages/MachineRevenue";
 import { Machinery } from "./pages/Machinery";
 import { MaterialRequisitions } from "./pages/MaterialRequisitions";
+import { MonthlyInvoiceExport } from "./pages/MonthlyInvoiceExport";
 import { MyJobs } from "./pages/MyJobs";
 import { Payables } from "./pages/Payables";
 import { Payments } from "./pages/Payments";
@@ -516,6 +517,8 @@ function AppInner() {
             }
           />
         );
+      case "monthly-invoice-export":
+        return <MonthlyInvoiceExport />;
       case "eway-bills":
         return (
           <EwayBills

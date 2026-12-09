@@ -56,10 +56,10 @@
 
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabaseClient";
 import type {
+  EwayBillDocument,
   InvLineItem,
   Invoice,
   InvoicePurchaseOrder,
-  PurchaseAttachment,
 } from "@/types";
 import {
   INVOICE_COLUMNS,
@@ -120,6 +120,7 @@ function toInvoiceFields(v: InvoiceWritable) {
     next_reminder_custom_date: v.nextReminderCustomDate ?? null,
     selected_email: v.selectedEmail || null,
     terms_and_conditions: v.termsAndConditions || null,
+    notes: v.notes || null,
   };
 }
 
@@ -146,6 +147,9 @@ function toInvoiceItemFields(item: InvLineItem, invoiceId: string) {
     quantity: item.qty,
     price: item.rate,
     project_id: item.projectId || null,
+    // Only sent when set so lines without a PO link never depend on the
+    // master_po_item_id column.
+    ...(item.masterPoItemId ? { master_po_item_id: item.masterPoItemId } : {}),
   };
 }
 
@@ -156,6 +160,13 @@ function toInvoicePOFields(po: InvoicePurchaseOrder, invoiceId: string) {
     quotation_purchase_order_id: po.quotationPurchaseOrderId || null,
     po_number: po.poNumber,
     po_date: po.poDate || null,
+    // Optional columns, sent only when non-default (see migration
+    // 20261209100000) so plain "Purchase Order" rows write exactly as before.
+    ...(po.refType && po.refType !== "Purchase Order"
+      ? { ref_type: po.refType }
+      : {}),
+    ...(po.refLabel ? { ref_label: po.refLabel } : {}),
+    ...(po.masterPoId ? { master_po_id: po.masterPoId } : {}),
   };
 }
 
@@ -191,6 +202,23 @@ async function replaceInvoiceItems(
   invoiceId: string,
   items: InvLineItem[],
 ): Promise<{ error?: string }> {
+  // Lines billed against a Customer PO go through ONE transaction: the
+  // database rejects over-invoicing, and a rejected re-insert must not leave
+  // the invoice with its previous lines already deleted.
+  if (items.some((i) => i.masterPoItemId)) {
+    const { error } = await client.rpc("replace_invoice_items", {
+      p_invoice_id: invoiceId,
+      p_items: items.map((i) => ({
+        description: i.desc,
+        hsn: i.hsn,
+        quantity: i.qty,
+        price: i.rate,
+        project_id: i.projectId || null,
+        master_po_item_id: i.masterPoItemId || null,
+      })),
+    });
+    return error ? { error: error.message } : {};
+  }
   const { error: delError } = await client
     .from("invoice_items")
     .delete()
@@ -496,7 +524,7 @@ export async function updateInvoiceReminderRemote(
 // called this function; only the persisted, re-fetched row counts.
 export async function updateInvoiceEwayBillRemote(
   id: string,
-  doc: PurchaseAttachment | null,
+  doc: EwayBillDocument | null,
 ): Promise<WriteResult<Invoice>> {
   const gate = await requireSession();
   if (!gate.ok) return gate.result;

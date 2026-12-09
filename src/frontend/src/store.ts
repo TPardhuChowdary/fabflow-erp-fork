@@ -596,6 +596,7 @@ const defaultSettings: AppSettings = {
   companyDeclaration: "",
   quotationTerms: "",
   companyPOTerms: "",
+  termsLibrary: "",
 };
 
 interface Store {
@@ -1871,7 +1872,7 @@ const PERSIST_EXCLUDED_KEYS = [
 // CompanyProfileSettings in companySettingsApi.ts) is business data now
 // authoritatively stored in company_settings; stripped here so this
 // browser stops writing a second, staler copy of it to localStorage.
-const COMPANY_PROFILE_SETTINGS_KEYS = [
+export const COMPANY_PROFILE_SETTINGS_KEYS = [
   "companyName",
   "companyAddress",
   "companyGstin",
@@ -1890,6 +1891,7 @@ const COMPANY_PROFILE_SETTINGS_KEYS = [
   "companyDeclaration",
   "quotationTerms",
   "companyPOTerms",
+  "termsLibrary",
 ] as const satisfies readonly (keyof AppSettings)[];
 
 // Legacy Quality system removal — fields that used to be real Store keys

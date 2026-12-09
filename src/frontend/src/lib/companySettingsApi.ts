@@ -90,6 +90,7 @@ export type CompanyProfileSettings = Pick<
   | "companyDeclaration"
   | "quotationTerms"
   | "companyPOTerms"
+  | "termsLibrary"
 >;
 
 const COMPANY_PROFILE_KEY = "company_profile";

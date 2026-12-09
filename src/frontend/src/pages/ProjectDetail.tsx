@@ -110,6 +110,10 @@ import {
 } from "../lib/outsourcedWorksApi";
 import { createPaymentRemote } from "../lib/paymentsApi";
 import {
+  invoiceReferenceSummary,
+  projectCommercial,
+} from "../lib/projectCommercial";
+import {
   addProjectDieRemote,
   removeProjectDieRemote,
 } from "../lib/projectDiesApi";
@@ -1016,13 +1020,16 @@ export function ProjectDetail({
   // (InvLineItem.projectId, a real FK distinct from the invoice's own),
   // for genuinely multi-project invoices. Both are checked so a real
   // invoice never silently fails to show here.
-  const allProjectInvoices = (invoices || [])
-    .filter(
-      (inv) =>
-        inv.projectId === projectId ||
-        (inv.lineItems || []).some((li) => li.projectId === projectId),
-    )
-    .sort((a, b) => b.createdAt - a.createdAt);
+  // Quotations, invoices and customer POs all come from one relationship-only
+  // computation (lib/projectCommercial.ts) so no card can disagree with another.
+  const commercial = projectCommercial(projectId, project, {
+    quotations: quotations || [],
+    invoices: invoices || [],
+    masterPOs: masterPOs || [],
+  });
+  const allProjectInvoices = [...commercial.invoices].sort(
+    (a, b) => b.createdAt - a.createdAt,
+  );
   const projectInvoiceBalanceDue = allProjectInvoices.reduce(
     (sum, inv) => sum + ((inv.totalAmount ?? 0) - (inv.paidAmount ?? 0)),
     0,
@@ -7537,6 +7544,11 @@ export function ProjectDetail({
                                     <p className="text-[11px] text-muted-foreground">
                                       Due {inv.dueDate || "—"}
                                     </p>
+                                    {invoiceReferenceSummary(inv) && (
+                                      <p className="text-[11px] text-muted-foreground">
+                                        {invoiceReferenceSummary(inv)}
+                                      </p>
+                                    )}
                                   </div>
                                   <StatusBadge status={inv.status} />
                                 </div>
@@ -7596,18 +7608,11 @@ export function ProjectDetail({
                       Invoices above; each module still fully owns its own
                       create/edit/delete UI in its own page. */}
                     {(() => {
-                      const projQuotations = quotations.filter(
-                        (q) => q.projectId === projectId,
-                      );
+                      const projQuotations = commercial.quotations;
                       const projJobCards = jobCards.filter(
                         (jc) => jc.projectId === projectId,
                       );
-                      const linkedSharedPoIds = new Set(
-                        (project?.pos || []).map((po) => po.sharedPoId),
-                      );
-                      const projPOs = masterPOs.filter((po) =>
-                        linkedSharedPoIds.has(po.sharedPoId),
-                      );
+                      const projPOs = commercial.customerPOs;
                       return (
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                           <Card>
@@ -7769,6 +7774,8 @@ export function ProjectDetail({
                                     </p>
                                     <p className="text-muted-foreground">
                                       {po.status}
+                                      {po.poDate ? ` · ${po.poDate}` : ""}
+                                      {po.quotationId ? "" : " · no quotation"}
                                     </p>
                                   </div>
                                 ))

@@ -17,6 +17,7 @@ import {
   DollarSign,
   Factory,
   FileBox,
+  FileDown,
   FileText,
   FileWarning,
   FolderKanban,
@@ -294,6 +295,14 @@ export const navGroups: NavGroup[] = [
         label: "E-Way Bills",
         page: "eway-bills",
         icon: FileWarning,
+        moduleKey: "invoices",
+      },
+      {
+        // Same "invoices" permission: it only reads invoices the user can
+        // already see and prints them (see MonthlyInvoiceExport.tsx).
+        label: "Monthly Export",
+        page: "monthly-invoice-export",
+        icon: FileDown,
         moduleKey: "invoices",
       },
       {

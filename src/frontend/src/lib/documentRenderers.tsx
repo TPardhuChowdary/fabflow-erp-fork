@@ -13,14 +13,16 @@ import type {
   Project,
   Quotation,
 } from "../types";
+import { referenceDateLabel, referenceLabel } from "./invoiceReferences";
+import {
+  effectiveInvoiceTerms,
+  effectiveQuotationTerms,
+  highlightedNotes,
+} from "./termsConditions";
 import { getCustomerVisibleName } from "./utils";
 
 const fmt = (n: number) => `₹${(Number(n) || 0).toLocaleString("en-IN")}`;
 
-const DEFAULT_INVOICE_TERMS =
-  "1. Payment due within 30 days of invoice date.\n2. Goods once sold are not returnable.\n3. Subject to local jurisdiction.";
-const DEFAULT_QUOTATION_TERMS =
-  "1. Quotation valid for 15 days from date of issue.\n2. Taxes applicable as per GST norms.\n3. Subject to local jurisdiction.";
 const DEFAULT_PO_TERMS =
   "1. Payment as per agreed terms.\n2. Goods as per specifications.\n3. Subject to local jurisdiction.";
 
@@ -109,6 +111,43 @@ const HIDDEN_STYLE: React.CSSProperties = {
 
 import type React from "react";
 
+/** Highlighted Notes / Special Instructions box shared by every invoice and
+ * quotation layout. Renders nothing when there is no note. */
+export function HighlightedNotes({ text }: { text?: string }) {
+  if (!text) return null;
+  return (
+    <div
+      style={{
+        border: "2px solid #b45309",
+        background: "#fffbeb",
+        borderRadius: "4px",
+        padding: "8px 14px",
+        marginBottom: "14px",
+        fontSize: "12px",
+        breakInside: "avoid",
+        printColorAdjust: "exact",
+        WebkitPrintColorAdjust: "exact",
+      }}
+    >
+      <div
+        style={{
+          fontWeight: "700",
+          fontSize: "10px",
+          textTransform: "uppercase",
+          letterSpacing: "0.8px",
+          color: "#92400e",
+          marginBottom: "4px",
+        }}
+      >
+        Notes / Special Instructions
+      </div>
+      <div style={{ whiteSpace: "pre-line", fontWeight: "600", color: "#111" }}>
+        {text}
+      </div>
+    </div>
+  );
+}
+
 // ── INVOICE ────────────────────────────────────────────────────────
 
 interface InvoiceDocProps {
@@ -131,10 +170,10 @@ export function InvoiceDocContent({
     settings.accountNumber || invoice.bankDetails?.accountNo || "";
   const ifscCode = settings.ifscCode || invoice.bankDetails?.ifsc || "";
   const bankBranch = settings.bankBranch || invoice.bankDetails?.branch || "";
-  const terms =
-    invoice.termsAndConditions ||
-    settings.companyTerms ||
-    DEFAULT_INVOICE_TERMS;
+  const terms = effectiveInvoiceTerms(
+    invoice.termsAndConditions,
+    settings.companyTerms,
+  );
   const declaration =
     settings.companyDeclaration ||
     "We declare that this invoice shows the actual price of the goods/services described and that all particulars are true and correct.";
@@ -230,14 +269,24 @@ export function InvoiceDocContent({
           {invoice.purchaseOrders && invoice.purchaseOrders.length > 0
             ? invoice.purchaseOrders.map((po) => (
                 <div key={po.id} style={{ fontSize: "11px", color: "#444" }}>
-                  <strong>PO No:</strong> {po.poNumber}
-                  {po.poDate ? ` (${po.poDate})` : ""}
+                  <strong>{referenceLabel(po)}:</strong> {po.poNumber}
+                  {po.poDate && (
+                    <>
+                      {" | "}
+                      <strong>{referenceDateLabel(po)}:</strong> {po.poDate}
+                    </>
+                  )}
                 </div>
               ))
             : invoice.poNumber && (
                 <div style={{ fontSize: "11px", color: "#444" }}>
                   <strong>PO No:</strong> {invoice.poNumber}
-                  {invoice.poDate ? ` (${invoice.poDate})` : ""}
+                  {invoice.poDate && (
+                    <>
+                      {" | "}
+                      <strong>PO Date:</strong> {invoice.poDate}
+                    </>
+                  )}
                 </div>
               )}
         </div>
@@ -278,6 +327,7 @@ export function InvoiceDocContent({
                 color: "#555",
                 marginTop: "3px",
                 lineHeight: "1.5",
+                whiteSpace: "pre-line",
               }}
             >
               {buyerAddress}
@@ -319,16 +369,21 @@ export function InvoiceDocContent({
               marginBottom: "6px",
             }}
           >
-            Delivery Details
+            Ship To
           </div>
-          <div style={{ fontSize: "11px", color: "#444", lineHeight: "1.8" }}>
-            {invoice.deliveryDestination ? (
-              <div>
-                <strong>Destination:</strong> {invoice.deliveryDestination}
-              </div>
-            ) : (
-              <span style={{ color: "#aaa" }}>—</span>
-            )}
+          <div style={{ fontWeight: "700", fontSize: "13px", color: "#111" }}>
+            {customer?.name || "\u2014"}
+          </div>
+          <div
+            style={{
+              fontSize: "11px",
+              color: "#555",
+              marginTop: "3px",
+              lineHeight: "1.5",
+              whiteSpace: "pre-line",
+            }}
+          >
+            {invoice.deliveryDestination || buyerAddress || "\u2014"}
           </div>
         </div>
       </div>
@@ -520,6 +575,8 @@ export function InvoiceDocContent({
         </span>
       </div>
 
+      <HighlightedNotes text={invoice.notes?.trim()} />
+
       {/* BANK + TERMS */}
       <div
         style={{
@@ -677,8 +734,8 @@ export function QuotationDocContent({
     (quotation as any).quotationDate ||
     (quotation as any).createdAt ||
     "\u2014";
-  const terms =
-    (quotation as any).notes || quotation.terms || DEFAULT_QUOTATION_TERMS;
+  const terms = effectiveQuotationTerms(quotation.terms);
+  const notes = highlightedNotes(quotation.notes, quotation.terms);
 
   return (
     <div id={id} style={HIDDEN_STYLE}>
@@ -1000,6 +1057,8 @@ export function QuotationDocContent({
           {quotationAmountToWords(subtotal)}
         </span>
       </div>
+
+      <HighlightedNotes text={notes} />
 
       {/* BANK + TERMS */}
       <div

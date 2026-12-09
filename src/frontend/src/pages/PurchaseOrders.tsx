@@ -1,6 +1,12 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -15,16 +21,26 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-import { Download, Eye, ShieldOff, Trash2 } from "lucide-react";
+import {
+  Download,
+  Eye,
+  ListChecks,
+  Plus,
+  ShieldOff,
+  Trash2,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { useAuth } from "../AuthContext";
 import { ConfirmDeleteDialog } from "../components/ConfirmDeleteDialog";
+import { CustomerPODialog } from "../components/CustomerPODialog";
 import {
+  type PoItemBalance,
   deleteMasterPORemote,
+  getPoItemBalancesRemote,
   updateMasterPORemote,
 } from "../lib/purchaseOrdersApi";
-import { canDelete, canEdit, canView } from "../permissions";
+import { canCreate, canDelete, canEdit, canView } from "../permissions";
 import { useStore } from "../store";
 import type { MasterPO, ProjectPOStatus } from "../types";
 
@@ -45,6 +61,7 @@ export function PurchaseOrders({
 }: PurchaseOrdersProps = {}) {
   const { currentUser } = useAuth();
   const pView = canView(currentUser, "purchase_orders");
+  const pCreate = canCreate(currentUser, "purchase_orders");
   const pEdit = canEdit(currentUser, "purchase_orders");
   const pDelete = canDelete(currentUser, "purchase_orders");
   const {
@@ -61,6 +78,26 @@ export function PurchaseOrders({
   );
 
   const [deletePOTarget, setDeletePOTarget] = useState<MasterPO | null>(null);
+  const [showNew, setShowNew] = useState(false);
+  const [linesPO, setLinesPO] = useState<MasterPO | null>(null);
+  const [linesBalances, setLinesBalances] = useState<Record<
+    string,
+    PoItemBalance
+  > | null>(null);
+
+  // Ordered / invoiced / remaining always come from the database.
+  useEffect(() => {
+    setLinesBalances(null);
+    if (!linesPO) return;
+    let cancelled = false;
+    getPoItemBalancesRemote(linesPO.id).then((r) => {
+      if (!cancelled && r.status === "success" && r.data)
+        setLinesBalances(r.data);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [linesPO]);
 
   useEffect(() => {
     if (!highlightPoId) return;
@@ -177,9 +214,19 @@ export function PurchaseOrders({
         <div>
           <h1 className="text-xl font-bold">Purchase Orders</h1>
           <p className="text-sm text-muted-foreground">
-            {sorted.length} customer POs &mdash; recorded from quotations
+            {sorted.length} customer POs &mdash; from quotations or received
+            directly
           </p>
         </div>
+        {pCreate && (
+          <Button
+            size="sm"
+            onClick={() => setShowNew(true)}
+            data-ocid="purchase_orders.new_button"
+          >
+            <Plus className="mr-1 h-4 w-4" /> New Customer PO
+          </Button>
+        )}
       </div>
 
       <div className="table-wrapper">
@@ -200,6 +247,7 @@ export function PurchaseOrders({
                   Quotation Ref
                 </TableHead>
                 <TableHead className="text-xs font-semibold">PO Date</TableHead>
+                <TableHead className="text-xs font-semibold">Lines</TableHead>
                 <TableHead className="text-xs font-semibold">
                   Linked Projects
                 </TableHead>
@@ -248,6 +296,22 @@ export function PurchaseOrders({
                     </TableCell>
                     <TableCell className="text-xs">
                       {po.poDate || "—"}
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      {(po.items?.length ?? 0) > 0 ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 px-2 text-xs"
+                          onClick={() => setLinesPO(po)}
+                          data-ocid={`purchase_orders.lines_button.${i + 1}`}
+                        >
+                          <ListChecks className="mr-1 h-3.5 w-3.5" />
+                          {po.items?.length}
+                        </Button>
+                      ) : (
+                        "—"
+                      )}
                     </TableCell>
                     <TableCell>
                       <div className="flex flex-wrap gap-1">
@@ -375,15 +439,15 @@ export function PurchaseOrders({
               {sorted.length === 0 && (
                 <TableRow>
                   <TableCell
-                    colSpan={9}
+                    colSpan={10}
                     className="text-center py-10 text-sm text-muted-foreground"
                     data-ocid="purchase_orders.list.empty_state"
                   >
                     <div className="space-y-1">
                       <p className="font-medium">No Purchase Orders yet</p>
                       <p className="text-xs">
-                        Record a PO from an Accepted quotation in the Quotations
-                        module.
+                        Record a PO from an Accepted quotation, or use New
+                        Customer PO for one that arrived without a quotation.
                       </p>
                     </div>
                   </TableCell>
@@ -393,6 +457,54 @@ export function PurchaseOrders({
           </Table>
         </div>
       </div>
+
+      <CustomerPODialog open={showNew} onClose={() => setShowNew(false)} />
+
+      <Dialog open={!!linesPO} onOpenChange={(o) => !o && setLinesPO(null)}>
+        <DialogContent
+          className="max-w-2xl"
+          data-ocid="purchase_orders.lines.dialog"
+        >
+          <DialogHeader>
+            <DialogTitle>PO {linesPO?.poNumber} — quantity status</DialogTitle>
+          </DialogHeader>
+          <div className="overflow-x-auto rounded border">
+            <Table>
+              <TableHeader>
+                <TableRow className="bg-muted/40">
+                  <TableHead className="text-xs">Item</TableHead>
+                  <TableHead className="text-right text-xs">Ordered</TableHead>
+                  <TableHead className="text-right text-xs">Invoiced</TableHead>
+                  <TableHead className="text-right text-xs">
+                    Remaining
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(linesPO?.items ?? []).map((it) => {
+                  const b = linesBalances?.[it.id];
+                  return (
+                    <TableRow key={it.id}>
+                      <TableCell className="text-sm">
+                        {it.description}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums text-sm">
+                        {it.quantity}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums text-sm">
+                        {b ? b.invoiced : "…"}
+                      </TableCell>
+                      <TableCell className="text-right tabular-nums text-sm">
+                        {b ? b.remaining : "…"}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <ConfirmDeleteDialog
         open={!!deletePOTarget}

@@ -111,6 +111,7 @@ import type {
   ManualAdjustment,
   ManufacturingItem,
   MasterPO,
+  MasterPOItem,
   MaterialPurchase,
   MaterialUsage,
   OutsourcedWork,
@@ -136,6 +137,7 @@ import type {
   QuotationRevision,
   QuotationStatus,
   RawMaterialItem,
+  ReferenceType,
   SalaryPayment,
   ScrapRecord,
   ScrapStatus,
@@ -2805,17 +2807,50 @@ export async function hydrateQuotationRevisions(): Promise<
 }
 
 export const MASTER_PO_COLUMNS =
-  "id, po_number, po_date, customer_id, quotation_id, files, status, created_at";
+  "id, po_number, po_date, customer_id, quotation_id, files, status, " +
+  "project_id, delivery_address, delivery_date, tax_info, notes, created_at";
+
+export const MASTER_PO_ITEM_COLUMNS =
+  "id, master_po_id, description, hsn, quantity, unit_price, project_id, created_at";
+
+export interface MasterPOItemRow {
+  id: string;
+  master_po_id: string;
+  description: string | null;
+  hsn: string | null;
+  quantity: number;
+  unit_price: number | null;
+  project_id: string | null;
+  created_at: string;
+}
+
+export function transformMasterPOItemRow(row: MasterPOItemRow): MasterPOItem {
+  return {
+    id: row.id,
+    masterPoId: row.master_po_id,
+    description: row.description ?? "",
+    hsn: row.hsn ?? undefined,
+    quantity: Number(row.quantity),
+    unitPrice: Number(row.unit_price ?? 0),
+    projectId: row.project_id ?? undefined,
+  };
+}
 
 export interface MasterPORow {
   id: string;
   po_number: string;
   po_date: string;
   customer_id: string;
-  quotation_id: string;
+  quotation_id: string | null;
   files: PurchaseAttachment[] | null;
   status: string;
+  project_id: string | null;
+  delivery_address: string | null;
+  delivery_date: string | null;
+  tax_info: string | null;
+  notes: string | null;
   created_at: string;
+  master_po_items?: MasterPOItemRow[];
 }
 
 export function transformMasterPORow(row: MasterPORow): MasterPO {
@@ -2824,8 +2859,20 @@ export function transformMasterPORow(row: MasterPORow): MasterPO {
     poNumber: row.po_number,
     poDate: row.po_date,
     customerId: row.customer_id,
-    quotationId: row.quotation_id,
+    quotationId: row.quotation_id ?? undefined,
     files: row.files ?? [],
+    projectId: row.project_id ?? undefined,
+    deliveryAddress: row.delivery_address ?? undefined,
+    deliveryDate: row.delivery_date ?? undefined,
+    taxInfo: row.tax_info ?? undefined,
+    notes: row.notes ?? undefined,
+    items: [...(row.master_po_items ?? [])]
+      .sort((a, b) =>
+        a.created_at === b.created_at
+          ? a.id.localeCompare(b.id)
+          : a.created_at.localeCompare(b.created_at),
+      )
+      .map(transformMasterPOItemRow),
     // No DB gap - the real cross-table link is master_po_id. For the
     // MasterPO row itself that FK value is its own id.
     sharedPoId: row.id,
@@ -2840,7 +2887,9 @@ export async function hydrateMasterPOs(): Promise<HydrationResult<MasterPO[]>> {
   const { data, error } = await fetchAllRows((from, to) =>
     gate.client
       .from("master_pos")
-      .select(MASTER_PO_COLUMNS)
+      .select(
+        `${MASTER_PO_COLUMNS}, master_po_items(${MASTER_PO_ITEM_COLUMNS})`,
+      )
       .order("created_at")
       .range(from, to),
   );
@@ -3277,10 +3326,11 @@ export const INVOICE_COLUMNS =
   "invoice_type, reminder_enabled, reminder_interval_days, " +
   "reminder_frequency_days, next_reminder_at, last_reminder_sent_at, " +
   "reminder_count, next_reminder_custom_date, selected_email, " +
-  "eway_bill_document, terms_and_conditions, created_at";
+  "eway_bill_document, terms_and_conditions, notes, created_at";
 
 export const INVOICE_ITEM_COLUMNS =
-  "id, invoice_id, description, hsn, quantity, price, project_id, created_at";
+  "id, invoice_id, description, hsn, quantity, price, project_id, " +
+  "master_po_item_id, created_at";
 
 export interface InvoiceItemRow {
   id: string;
@@ -3290,12 +3340,14 @@ export interface InvoiceItemRow {
   quantity: number;
   price: number;
   project_id: string | null;
+  master_po_item_id: string | null;
   created_at: string;
 }
 
 // Invoice multi-PO feature (see chat) — Phase 48.
 export const INVOICE_PO_COLUMNS =
-  "id, invoice_id, quotation_purchase_order_id, po_number, po_date, created_at";
+  "id, invoice_id, quotation_purchase_order_id, po_number, po_date, " +
+  "ref_type, ref_label, master_po_id, created_at";
 
 export interface InvoicePurchaseOrderRow {
   id: string;
@@ -3303,6 +3355,9 @@ export interface InvoicePurchaseOrderRow {
   quotation_purchase_order_id: string | null;
   po_number: string;
   po_date: string | null;
+  ref_type: string | null;
+  ref_label: string | null;
+  master_po_id: string | null;
   created_at: string;
 }
 
@@ -3314,6 +3369,9 @@ export function transformInvoicePORow(
     poNumber: row.po_number,
     poDate: row.po_date ?? undefined,
     quotationPurchaseOrderId: row.quotation_purchase_order_id ?? undefined,
+    refType: (row.ref_type as ReferenceType | null) ?? "Purchase Order",
+    refLabel: row.ref_label ?? undefined,
+    masterPoId: row.master_po_id ?? undefined,
   };
 }
 
@@ -3355,6 +3413,7 @@ export interface InvoiceRow {
   selected_email: string | null;
   eway_bill_document: PurchaseAttachment | null;
   terms_and_conditions: string | null;
+  notes: string | null;
   created_at: string;
   invoice_items?: InvoiceItemRow[];
   invoice_purchase_orders?: InvoicePurchaseOrderRow[];
@@ -3368,6 +3427,7 @@ export function transformInvoiceItemRow(row: InvoiceItemRow): InvLineItem {
     rate: row.price ?? 0,
     amount: (row.quantity ?? 0) * (row.price ?? 0),
     projectId: row.project_id ?? undefined,
+    masterPoItemId: row.master_po_item_id ?? undefined,
   };
 }
 
@@ -3427,6 +3487,7 @@ export function transformInvoiceRow(row: InvoiceRow): Invoice {
     invoiceNumber: row.inv_no ?? "",
     ewayBillDocument: row.eway_bill_document ?? undefined,
     termsAndConditions: row.terms_and_conditions ?? undefined,
+    notes: row.notes ?? undefined,
   };
 }
 

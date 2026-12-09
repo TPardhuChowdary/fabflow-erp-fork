@@ -107,6 +107,12 @@ import {
 } from "../lib/accountRecoveryApi";
 import { updateCompanySettingsRemote } from "../lib/companySettingsApi";
 import {
+  type DocumentCounterKey,
+  type DocumentNumberingSetting,
+  getDocumentNumberingSettings,
+  setDocumentNumbering,
+} from "../lib/documentNumbering";
+import {
   type MachineMigrationItemResult,
   type MachineMigrationReport,
   migrateMachinesToSupabase,
@@ -134,12 +140,6 @@ import {
   setUserActive,
   setUserRole,
 } from "../lib/settingsUsersApi";
-import {
-  type DocumentCounterKey,
-  type DocumentNumberingSetting,
-  getDocumentNumberingSettings,
-  setDocumentNumbering,
-} from "../lib/documentNumbering";
 import { canEdit, canView, hasPermission } from "../permissions";
 import { getModulesByCategory } from "../permissions";
 import { useStore } from "../store";
@@ -354,6 +354,7 @@ export function Settings() {
     companyDeclaration: settings.companyDeclaration || "",
     quotationTerms: settings.quotationTerms || "",
     companyPOTerms: settings.companyPOTerms || "",
+    termsLibrary: settings.termsLibrary || "",
   });
 
   // Company Settings fix — companyForm above only snapshots `settings`
@@ -388,6 +389,7 @@ export function Settings() {
       companyDeclaration: settings.companyDeclaration || "",
       quotationTerms: settings.quotationTerms || "",
       companyPOTerms: settings.companyPOTerms || "",
+      termsLibrary: settings.termsLibrary || "",
     });
   }, [settingsHydrationStatus]);
 
@@ -825,6 +827,25 @@ export function Settings() {
                   quotationTerms: e.target.value,
                 }))
               }
+            />
+          </div>
+          <div>
+            <Label className="text-xs">
+              Terms &amp; Conditions Library (one condition per line — offered
+              when building quotations and invoices)
+            </Label>
+            <Textarea
+              className="mt-1 text-sm"
+              rows={4}
+              placeholder="Delivery within 2 weeks of PO"
+              value={companyForm.termsLibrary}
+              onChange={(e) =>
+                setCompanyForm((p) => ({
+                  ...p,
+                  termsLibrary: e.target.value,
+                }))
+              }
+              data-ocid="settings.termsLibrary.textarea"
             />
           </div>
           <div>
@@ -2944,9 +2965,7 @@ function DocumentNumberingCard() {
   const [drafts, setDrafts] = useState<
     Record<string, { prefix: string; nextNumber: string }>
   >({});
-  const [confirmKey, setConfirmKey] = useState<DocumentCounterKey | null>(
-    null,
-  );
+  const [confirmKey, setConfirmKey] = useState<DocumentCounterKey | null>(null);
   const [saving, setSaving] = useState<DocumentCounterKey | null>(null);
 
   const load = async () => {
@@ -3017,14 +3036,12 @@ function DocumentNumberingCard() {
         </CardTitle>
         <p className="text-xs text-muted-foreground">
           Set the prefix and next number for each document type FabFlow
-          generates. Changing Next Number only affects documents created
-          from now on - existing documents are never renumbered.
+          generates. Changing Next Number only affects documents created from
+          now on - existing documents are never renumbered.
         </p>
       </CardHeader>
       <CardContent className="space-y-3">
-        {loading && (
-          <p className="text-xs text-muted-foreground">Loading...</p>
-        )}
+        {loading && <p className="text-xs text-muted-foreground">Loading...</p>}
         {!loading && rows && rows.length === 0 && (
           <p className="text-xs text-muted-foreground">
             You don't have permission to view document numbering settings.

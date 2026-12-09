@@ -24,13 +24,16 @@ import { getSupabase, isSupabaseConfigured } from "@/lib/supabaseClient";
 import type { MasterPO, ProjectPO, QuotationPurchaseOrder } from "@/types";
 import {
   MASTER_PO_COLUMNS,
+  MASTER_PO_ITEM_COLUMNS,
   PROJECT_PURCHASE_ORDER_COLUMNS,
   QUOTATION_PURCHASE_ORDER_COLUMNS,
+  transformMasterPOItemRow,
   transformMasterPORow,
   transformProjectPurchaseOrderRow,
   transformQuotationPurchaseOrderRow,
 } from "./hydration";
 import type {
+  MasterPOItemRow,
   MasterPORow,
   ProjectPurchaseOrderRow,
   QuotationPurchaseOrderRow,
@@ -80,9 +83,21 @@ function toMasterPOFields(v: MasterPOWritable) {
     po_number: v.poNumber,
     po_date: v.poDate,
     customer_id: v.customerId,
-    quotation_id: v.quotationId,
+    // null for a customer PO received without any quotation (Workflow B).
+    quotation_id: v.quotationId ?? null,
     files: v.files ?? [],
     status: v.status,
+    // Standalone-PO fields are written only when provided, so a status
+    // update or a quotation-recorded PO never nulls them out.
+    ...(v.projectId !== undefined ? { project_id: v.projectId || null } : {}),
+    ...(v.deliveryAddress !== undefined
+      ? { delivery_address: v.deliveryAddress || null }
+      : {}),
+    ...(v.deliveryDate !== undefined
+      ? { delivery_date: v.deliveryDate || null }
+      : {}),
+    ...(v.taxInfo !== undefined ? { tax_info: v.taxInfo || null } : {}),
+    ...(v.notes !== undefined ? { notes: v.notes || null } : {}),
   };
 }
 
@@ -99,10 +114,75 @@ export async function createMasterPORemote(
     .single();
 
   if (error) return { status: "error", error: error.message };
+  const created = transformMasterPORow(data as unknown as MasterPORow);
+
+  const items = po.items ?? [];
+  if (items.length === 0) return { status: "success", data: created };
+
+  // Increasing created_at keeps line order (a bulk insert would stamp every
+  // row with the same now()). If the lines cannot be saved, remove the PO
+  // header again so no half-created customer PO is left behind.
+  const base = Date.now();
+  const { data: itemRows, error: itemError } = await gate.client
+    .from("master_po_items")
+    .insert(
+      items.map((it, i) => ({
+        master_po_id: created.id,
+        description: it.description,
+        hsn: it.hsn || null,
+        quantity: it.quantity,
+        unit_price: it.unitPrice,
+        project_id: it.projectId || null,
+        created_at: new Date(base + i).toISOString(),
+      })),
+    )
+    .select(MASTER_PO_ITEM_COLUMNS);
+  if (itemError) {
+    await gate.client.from("master_pos").delete().eq("id", created.id);
+    return { status: "error", error: itemError.message };
+  }
   return {
     status: "success",
-    data: transformMasterPORow(data as unknown as MasterPORow),
+    data: {
+      ...created,
+      items: ((itemRows as unknown as MasterPOItemRow[]) ?? [])
+        .sort((a, b) => a.created_at.localeCompare(b.created_at))
+        .map(transformMasterPOItemRow),
+    },
   };
+}
+
+export interface PoItemBalance {
+  ordered: number;
+  invoiced: number;
+  remaining: number;
+}
+
+/** Authoritative ordered / invoiced / remaining per PO line, derived in the
+ * database from invoice_items (never from a client-held counter). */
+export async function getPoItemBalancesRemote(
+  masterPoId: string,
+): Promise<WriteResult<Record<string, PoItemBalance>>> {
+  const gate = await requireSession();
+  if (!gate.ok) return gate.result;
+  const { data, error } = await gate.client.rpc("get_po_item_balances", {
+    p_master_po_id: masterPoId,
+  });
+  if (error) return { status: "error", error: error.message };
+  const out: Record<string, PoItemBalance> = {};
+  for (const r of (data as {
+    master_po_item_id: string;
+    ordered_qty: number;
+    invoiced_qty: number;
+    remaining_qty: number;
+  }[]) ?? []) {
+    out[r.master_po_item_id] = {
+      ordered: Number(r.ordered_qty),
+      invoiced: Number(r.invoiced_qty),
+      remaining: Number(r.remaining_qty),
+    };
+  }
+  return { status: "success", data: out };
 }
 
 export async function updateMasterPORemote(

@@ -11,12 +11,6 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { SearchableSelect } from "@/components/ui/searchable-select";
-import { GST_HALF_RATE, IGST_RATE, computeGstIgstTax } from "@/lib/taxCalc";
-import {
-  allocateDocumentNumber,
-  renameDocumentNumber,
-  validateManualNumberEdit,
-} from "@/lib/documentNumbering";
 import {
   Select,
   SelectContent,
@@ -32,6 +26,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import {
+  allocateDocumentNumber,
+  renameDocumentNumber,
+  validateManualNumberEdit,
+} from "@/lib/documentNumbering";
+import { GST_HALF_RATE, IGST_RATE, computeGstIgstTax } from "@/lib/taxCalc";
 import {
   Copy,
   Download,
@@ -65,7 +65,9 @@ import type { RelatedDocumentGroup } from "../components/RelatedDocuments";
 import { RelatedDocuments } from "../components/RelatedDocuments";
 import ShareButton from "../components/ShareButton";
 import { StatusBadge } from "../components/StatusBadge";
+import { TermsPicker } from "../components/TermsPicker";
 import { RowActions } from "../components/ui/row-actions";
+import { useTermsLibrary } from "../hooks/useTermsLibrary";
 import {
   type RelatedDocument,
   getQuotationRelatedDocumentsRemote,
@@ -76,6 +78,10 @@ import {
   printDocument,
   handleDownload as triggerDownload,
 } from "../lib/documentUtils";
+import {
+  effectiveQuotationTerms,
+  highlightedNotes,
+} from "../lib/termsConditions";
 
 import {
   createMasterPORemote,
@@ -136,8 +142,8 @@ const emptyForm = (defaultTerms = "") => ({
   applyIGST: false,
   validUntil: "",
   quotationDate: todayStr(),
-  terms: defaultTerms,
-  notes: defaultTerms,
+  terms: effectiveQuotationTerms(defaultTerms),
+  notes: "",
 });
 
 interface QuotationsProps {
@@ -183,6 +189,7 @@ export function Quotations({
     settings,
   } = useStore();
   const { currentUser } = useAuth();
+  const termsLibrary = useTermsLibrary();
 
   const isAdmin = currentUser?.role === "Admin";
   const pCreate = canCreate(currentUser, "quotations");
@@ -417,8 +424,8 @@ export function Quotations({
       applyIGST: q.applyIGST ?? false,
       validUntil: q.validUntil || "",
       quotationDate: (q as any).quotationDate || "",
-      terms: q.terms || "",
-      notes: (q as any).notes || q.terms || "",
+      terms: effectiveQuotationTerms(q.terms),
+      notes: highlightedNotes(q.notes, q.terms),
     });
     // Task 6 - manual number editing. Kept as its own state, separate
     // from `form`, since qtNo is otherwise excluded from that type
@@ -439,8 +446,8 @@ export function Quotations({
       applyIGST: q.applyIGST ?? false,
       validUntil: q.validUntil || "",
       quotationDate: todayStr(),
-      terms: q.terms || "",
-      notes: (q as any).notes || q.terms || "",
+      terms: effectiveQuotationTerms(q.terms),
+      notes: highlightedNotes(q.notes, q.terms),
     });
     setEditingId(null);
     setEditMode(false);
@@ -460,8 +467,11 @@ export function Quotations({
       applyIGST: current?.applyIGST ?? q.applyIGST ?? false,
       validUntil: current?.validUntil ?? q.validUntil ?? "",
       quotationDate: todayStr(),
-      terms: current?.terms ?? q.terms ?? "",
-      notes: current?.notes ?? (q as any).notes ?? q.terms ?? "",
+      terms: effectiveQuotationTerms(current?.terms ?? q.terms),
+      notes: highlightedNotes(
+        current?.notes ?? q.notes,
+        current?.terms ?? q.terms,
+      ),
     });
     setEditingId(q.id);
     setEditMode(false);
@@ -550,7 +560,7 @@ export function Quotations({
           igstAmt: taxVal.igstAmt,
           totalAmount: totalVal,
           validUntil: form.validUntil,
-          terms: form.notes || form.terms,
+          terms: form.terms,
           notes: form.notes,
           status: "Draft",
           isCurrent: true,
@@ -591,7 +601,7 @@ export function Quotations({
           totalAmount: totalVal,
           validUntil: form.validUntil,
           quotationDate: existing.quotationDate,
-          terms: form.notes || form.terms,
+          terms: form.terms,
           notes: form.notes,
           status: "Draft",
           history: existing.history,
@@ -646,7 +656,7 @@ export function Quotations({
           totalAmount: totalVal,
           validUntil: form.validUntil,
           quotationDate: form.quotationDate,
-          terms: form.notes || form.terms,
+          terms: form.terms,
           notes: form.notes,
           status: existing.status,
           history: newHistory,
@@ -720,7 +730,7 @@ export function Quotations({
             igstAmt: taxVal.igstAmt,
             totalAmount: totalVal,
             validUntil: form.validUntil,
-            terms: form.notes || form.terms,
+            terms: form.terms,
             notes: form.notes,
           });
           if (revUpdateResult.status === "success" && revUpdateResult.data) {
@@ -767,7 +777,7 @@ export function Quotations({
           totalAmount: totalVal,
           validUntil: form.validUntil,
           quotationDate: form.quotationDate,
-          terms: form.notes || form.terms,
+          terms: form.terms,
           notes: form.notes,
           status: "Draft",
           history: [],
@@ -809,7 +819,7 @@ export function Quotations({
           igstAmt: taxVal.igstAmt,
           totalAmount: totalVal,
           validUntil: form.validUntil,
-          terms: form.notes || form.terms,
+          terms: form.terms,
           notes: form.notes,
           status: "Draft",
           isCurrent: true,
@@ -1871,23 +1881,27 @@ export function Quotations({
                 </div>
               </div>
 
-              {/* Notes / Terms */}
+              {/* Highlighted Notes / Special Instructions — separate from T&C */}
               <div className="mt-3">
-                <Label className="text-xs">
-                  Notes / Terms &amp; Conditions
-                </Label>
+                <Label className="text-xs">Notes / Special Instructions</Label>
                 <textarea
                   data-ocid="quotations.form.notes.textarea"
                   className="mt-1 w-full text-sm border rounded p-2 min-h-[60px] resize-none bg-background"
-                  value={form.notes || form.terms}
+                  value={form.notes}
                   onChange={(e) =>
-                    setForm((p) => ({
-                      ...p,
-                      notes: e.target.value,
-                      terms: e.target.value,
-                    }))
+                    setForm((p) => ({ ...p, notes: e.target.value }))
                   }
-                  placeholder="Payment terms, notes..."
+                  placeholder="Printed prominently on the quotation, separate from Terms & Conditions"
+                />
+              </div>
+              <div className="mt-3">
+                <TermsPicker
+                  ocid="quotations.form.terms"
+                  value={form.terms}
+                  onChange={(v) => setForm((p) => ({ ...p, terms: v }))}
+                  library={termsLibrary.library}
+                  canEditLibrary={termsLibrary.canEditLibrary}
+                  onAddToLibrary={termsLibrary.addToLibrary}
                 />
               </div>
             </div>
@@ -2029,15 +2043,29 @@ export function Quotations({
                         </p>
                       </div>
                     )}
-                    {((selectedQuotation as any).notes ||
-                      selectedQuotation.terms) && (
+                    {highlightedNotes(
+                      selectedQuotation.notes,
+                      selectedQuotation.terms,
+                    ) && (
+                      <div className="col-span-2 rounded border-2 border-amber-600 bg-amber-50 px-3 py-2">
+                        <span className="text-xs font-semibold uppercase text-amber-800">
+                          Notes / Special Instructions
+                        </span>
+                        <p className="text-sm mt-0.5 whitespace-pre-wrap font-medium text-black">
+                          {highlightedNotes(
+                            selectedQuotation.notes,
+                            selectedQuotation.terms,
+                          )}
+                        </p>
+                      </div>
+                    )}
+                    {selectedQuotation.terms && (
                       <div className="col-span-2">
                         <span className="text-muted-foreground text-xs">
-                          Notes / Terms
+                          Terms &amp; Conditions
                         </span>
                         <p className="text-sm mt-0.5 whitespace-pre-wrap">
-                          {(selectedQuotation as any).notes ||
-                            selectedQuotation.terms}
+                          {selectedQuotation.terms}
                         </p>
                       </div>
                     )}

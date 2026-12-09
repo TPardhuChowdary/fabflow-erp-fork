@@ -562,6 +562,20 @@ export interface InvLineItem {
    * to the project it came from), rather than typed manually. Optional -
    * manual line items (via "+ Add") never have this. */
   projectId?: string;
+  /** Real FK to the Customer PO line (master_po_items) this invoice line
+   * bills against; the database enforces the ordered-quantity limit on it. */
+  masterPoItemId?: string;
+}
+
+/** Customer PO line. Ordered quantity is never changed by invoicing. */
+export interface MasterPOItem {
+  id: string;
+  masterPoId: string;
+  description: string;
+  hsn?: string;
+  quantity: number;
+  unitPrice: number;
+  projectId?: string;
 }
 
 export interface BankDetails {
@@ -575,10 +589,29 @@ export interface BankDetails {
 // Invoice multi-PO feature (see chat) — a real one-to-many child row,
 // mirroring public.invoice_purchase_orders (Phase 48). Not a comma-
 // separated string on Invoice itself.
+/** External customer reference kinds. The customer's exact text lives in
+ * InvoicePurchaseOrder.poNumber; this never touches FabFlow's own invNo. */
+export const REFERENCE_TYPES = [
+  "Purchase Order",
+  "Order Number",
+  "Work Order",
+  "Customer Reference",
+  "Other",
+] as const;
+export type ReferenceType = (typeof REFERENCE_TYPES)[number];
+
 export interface InvoicePurchaseOrder {
   id: string;
+  /** The customer's reference value, exactly as they wrote it. */
   poNumber: string;
   poDate?: string;
+  /** Defaults to "Purchase Order" when absent (every pre-existing row). */
+  refType?: ReferenceType;
+  /** Free label shown instead of the type when refType is "Other". */
+  refLabel?: string;
+  /** Real FK to the Customer PO record (master_pos), set when picked from
+   * the Customer PO list — works for POs that have no quotation. */
+  masterPoId?: string;
   /** Set when this row references a real QuotationPurchaseOrder record
    * (the actual Customer PO entity) rather than a manually-typed number —
    * undefined for a free-text entry, exactly like MaterialPurchase's
@@ -622,6 +655,8 @@ export interface Invoice {
   purchaseOrders?: InvoicePurchaseOrder[];
   bankDetails?: BankDetails;
   termsAndConditions?: string;
+  /** Highlighted Notes / Special Instructions (invoices.notes) — separate from T&C. */
+  notes?: string;
   buyerGstin?: string;
   buyerAddress?: string;
   buyerStateName?: string;
@@ -643,7 +678,7 @@ export interface Invoice {
    * than inventing new attachment plumbing. Presence of this field (not a
    * separate boolean/status) is the sole source of truth for "E-Way Bill
    * completed": undefined = not attached, set = attached. */
-  ewayBillDocument?: PurchaseAttachment;
+  ewayBillDocument?: EwayBillDocument;
 }
 
 export interface Payment {
@@ -718,6 +753,7 @@ export type Page =
   | "delivery-challans"
   | "invoices"
   | "eway-bills"
+  | "monthly-invoice-export"
   | "payments"
   | "payables"
   | "customer-history"
@@ -1854,6 +1890,15 @@ export interface PurchaseAttachment {
   name: string;
 }
 
+/** E-Way Bill file plus the government identifiers kept with it. Stored in
+ * invoices.eway_bill_document (jsonb), so no schema change is involved. */
+export interface EwayBillDocument extends PurchaseAttachment {
+  /** 12-digit E-Way Bill number issued by the portal. */
+  ewayBillNo?: string;
+  validUpto?: string;
+  notes?: string;
+}
+
 export interface InventoryPurchase {
   id: string;
   inventoryItemId: string;
@@ -1932,6 +1977,8 @@ export interface AppSettings {
   companyTerms: string;
   companyDeclaration: string;
   quotationTerms: string;
+  /** Company T&C library, one condition per line (document forms pick from it). */
+  termsLibrary: string;
   companyPOTerms: string;
   /** AI Agent redesign (see chat) — the assistant's display name shown in
    * the conversation header/empty state. Optional so existing settings
@@ -2000,11 +2047,19 @@ export interface MasterPO {
   poNumber: string;
   poDate: string;
   customerId: string;
-  quotationId: string;
+  /** Absent for a customer PO received without any quotation. */
+  quotationId?: string;
   files: PurchaseAttachment[];
   sharedPoId: string;
   status: "Open" | "In Progress" | "Completed";
   createdAt: number;
+  projectId?: string;
+  deliveryAddress?: string;
+  deliveryDate?: string;
+  taxInfo?: string;
+  notes?: string;
+  /** PO lines (master_po_items). Empty for POs recorded from a quotation. */
+  items?: MasterPOItem[];
 }
 
 // ── Tool Register (Phase 37, master scope §6) ───────────────────

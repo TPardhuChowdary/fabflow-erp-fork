@@ -19,12 +19,21 @@ import {
   getAllDrawings,
   getDrawingsByProject,
 } from "@/drawingEditor/api/drawings";
+import { todayIST } from "@/lib/businessDate";
 import { listAlertedMessageIds, listEmailAlerts } from "@/lib/emailAlertsApi";
 import {
   getEmailMessage,
   listEmailAttachments,
   listEmailMessages,
 } from "@/lib/emailMessagesApi";
+import {
+  type Money,
+  invoiceMetrics,
+  invoiceTotals,
+  isTaxInvoice,
+  projectFinancials,
+  projectShare,
+} from "@/lib/invoiceFinancials";
 import {
   buildCustomerLedgerEntries,
   buildVendorLedgerEntries,
@@ -39,6 +48,7 @@ import {
 import type { LedgerExportMeta } from "@/lib/ledgerExport";
 import { uploadLedgerExport } from "@/lib/ledgerExportRemote";
 import { getCurrentServiceRate } from "@/lib/machineRevenueApi";
+import { touchesProject } from "@/lib/projectCommercial";
 import { computeStageProductionTotals } from "@/lib/stageProductionTotals";
 import { hasPermission } from "@/permissions";
 import { computeRequiredQuantityPoints } from "@/qms/lib/quantityInspection";
@@ -995,6 +1005,8 @@ export interface CustomerOverview {
     paidAmount: number;
     status: string;
   }>;
+  /** What the customer owes across all tax invoices, GST included (same as the ledger). */
+  receivables: Money;
   recentDeliveries: Array<{ dcNo: string; date: string }>;
 }
 
@@ -1087,20 +1099,21 @@ export const getCustomerOverview: AgentQuery<
       drawingCount: null, // see getProjectDocuments — kept out of this aggregate to avoid an async fetch per order
     }));
 
-    const openInvoices = canSeeInvoices
-      ? s.invoices
-          .filter(
-            (inv) =>
-              allOrders.some((p) => p.id === inv.projectId) &&
-              inv.status !== "Paid",
-          )
-          .map((inv) => ({
-            invNo: inv.invNo,
-            totalAmount: inv.totalAmount,
-            paidAmount: inv.paidAmount,
-            status: inv.status,
-          }))
+    // A customer owes whole invoices (GST included), however they are split
+    // between projects — so receivables come from the customer, not from the
+    // orders listed above.
+    const customerInvoices = canSeeInvoices
+      ? s.invoices.filter((inv) => inv.customerId === customer.id)
       : [];
+    const receivables = invoiceTotals(customerInvoices);
+    const openInvoices = customerInvoices
+      .filter((inv) => isTaxInvoice(inv) && invoiceMetrics(inv).outstanding > 0)
+      .map((inv) => ({
+        invNo: inv.invNo,
+        totalAmount: inv.totalAmount,
+        paidAmount: inv.paidAmount,
+        status: inv.status,
+      }));
     if (!canSeeInvoices)
       caveats.push(
         "Invoice/payment status hidden (no invoices.view permission).",
@@ -1130,6 +1143,7 @@ export const getCustomerOverview: AgentQuery<
         customer: { id: customer.id, name: customer.name },
         orders,
         openInvoices,
+        receivables,
         recentDeliveries,
       },
       caveats,
@@ -1596,8 +1610,13 @@ export interface InvoiceStatusData {
     paidAmount: number;
     status: string;
     dueDate: string;
+    /** This project's share of a tax invoice (GST included) — absent for proforma. */
+    projectShare?: Money;
   }>;
+  /** The project's receivable: its share of every tax invoice, GST included, minus its share of payments. */
   totalOutstanding: number;
+  /** All five metrics for the project: taxable, gst, gross, paid, outstanding. */
+  totals: Money;
 }
 
 export const getInvoiceStatus: AgentQuery<
@@ -1606,7 +1625,7 @@ export const getInvoiceStatus: AgentQuery<
 > = {
   name: "getInvoiceStatus",
   description:
-    "Invoices raised against a project/order, their amounts, and how much is still outstanding.",
+    "Invoices raised against a project/order, their amounts, and how much is still outstanding (GST included; an invoice shared between projects is split by line value).",
   permission: "invoices.view",
   parameters: {
     type: "object",
@@ -1616,24 +1635,24 @@ export const getInvoiceStatus: AgentQuery<
     required: ["projectId"],
   },
   execute: ({ projectId }) => {
-    const invoices = useStore
-      .getState()
-      .invoices.filter((inv) => inv.projectId === projectId)
+    const all = useStore.getState().invoices;
+    const invoices = all
+      .filter((inv) => touchesProject(inv, projectId))
       .map((inv) => ({
         invNo: inv.invNo,
         totalAmount: inv.totalAmount,
         paidAmount: inv.paidAmount,
         status: inv.status,
         dueDate: inv.dueDate,
+        projectShare: isTaxInvoice(inv)
+          ? projectShare(inv, projectId)
+          : undefined,
       }));
-    const totalOutstanding = invoices.reduce(
-      (sum, i) => sum + (i.totalAmount - i.paidAmount),
-      0,
-    );
+    const { totals } = projectFinancials(all, projectId);
     return {
       ok: true,
-      message: `${invoices.length} invoice(s), ₹${totalOutstanding.toLocaleString("en-IN")} outstanding.`,
-      data: { invoices, totalOutstanding },
+      message: `${invoices.length} invoice(s), ₹${totals.outstanding.toLocaleString("en-IN")} outstanding (GST included).`,
+      data: { invoices, totalOutstanding: totals.outstanding, totals },
     };
   },
 };
@@ -1779,7 +1798,7 @@ export const findAttentionItems: AgentQuery<
     const canSeeProduction = hasPermission(ctx.currentUser, "production.view");
     const canSeeQms = hasPermission(ctx.currentUser, "inspection_sheets.view");
     const canSeeInvoices = hasPermission(ctx.currentUser, "invoices.view");
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayIST();
 
     for (const p of s.projects) {
       const label = orderLabel(p);
@@ -3094,7 +3113,7 @@ export const listJobCardsByStatus: AgentQuery<
   },
   execute: ({ status, projectId }) => {
     const s = useStore.getState();
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayIST();
     let matches = s.jobCards;
     if (status) matches = matches.filter((jc) => jc.status === status);
     if (projectId) matches = matches.filter((jc) => jc.projectId === projectId);
@@ -3180,13 +3199,10 @@ export const getProjectProfitability: AgentQuery<
 
     const canSeeInvoices = hasPermission(ctx.currentUser, "invoices.view");
     if (!canSeeInvoices) caveats.push("Revenue excluded (no invoices.view).");
+    // Same figures as the Profit & Costing tab (lib/invoiceFinancials.ts):
+    // profitability is measured on revenue EXCLUDING GST.
     const totalRevenue = canSeeInvoices
-      ? s.invoices
-          .filter(
-            (inv) =>
-              inv.projectId === projectId && inv.invoiceType !== "proforma",
-          )
-          .reduce((sum, inv) => sum + (inv.totalAmount || 0), 0)
+      ? projectFinancials(s.invoices, projectId).totals.taxable
       : 0;
 
     const materialCost = s.materialUsages
@@ -3238,7 +3254,7 @@ export const getProjectProfitability: AgentQuery<
 
     return {
       ok: true,
-      message: `${orderLabel(project)}: revenue ₹${totalRevenue.toLocaleString("en-IN")}, cost ₹${totalCost.toLocaleString("en-IN")}, ${profit >= 0 ? "profit" : "loss"} ₹${Math.abs(profit).toLocaleString("en-IN")}.`,
+      message: `${orderLabel(project)}: revenue (excl. GST) ₹${totalRevenue.toLocaleString("en-IN")}, cost ₹${totalCost.toLocaleString("en-IN")}, ${profit >= 0 ? "profit" : "loss"} ₹${Math.abs(profit).toLocaleString("en-IN")}.`,
       data: {
         projectId,
         projectLabel: orderLabel(project),
@@ -3294,13 +3310,14 @@ export const findCustomersWithOverdueBalanceAndActiveQuotation: AgentQuery<
       };
     }
 
-    const today = new Date().toISOString().slice(0, 10);
+    const today = todayIST();
     const results: CustomerRiskEntry[] = [];
     for (const cust of s.customers) {
       const overdueInvoices = s.invoices
         .filter(
           (inv) =>
             inv.customerId === cust.id &&
+            isTaxInvoice(inv) && // a proforma is not a receivable
             inv.status !== "Paid" &&
             inv.dueDate &&
             inv.dueDate < today,
@@ -3308,7 +3325,7 @@ export const findCustomersWithOverdueBalanceAndActiveQuotation: AgentQuery<
         .map((inv) => ({
           invNo: inv.invNo,
           dueDate: inv.dueDate,
-          balance: (inv.totalAmount ?? 0) - (inv.paidAmount ?? 0),
+          balance: invoiceMetrics(inv).outstanding, // GST included
         }));
       if (overdueInvoices.length === 0) continue;
       const activeQuotations = s.quotations

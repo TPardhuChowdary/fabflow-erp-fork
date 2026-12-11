@@ -83,6 +83,7 @@ import {
   highlightedNotes,
 } from "../lib/termsConditions";
 
+import { todayIST } from "@/lib/businessDate";
 import {
   createMasterPORemote,
   createProjectPurchaseOrderRemote,
@@ -127,7 +128,7 @@ const newItem = (): LineItem => ({
   amount: 0,
 });
 
-const todayStr = () => new Date().toISOString().split("T")[0];
+const todayStr = () => todayIST();
 
 // §29-31: GST/IGST are opt-in and mutually exclusive; neither applies by
 // default (both false → 0 tax, matching "do not auto-apply 18% or any
@@ -1262,7 +1263,8 @@ export function Quotations({
         <div>
           <h1 className="text-xl font-bold">Quotations</h1>
           <p className="text-sm text-muted-foreground">
-            {(quotations || []).length} quotations
+            {(quotations || []).length} quotation
+            {(quotations || []).length !== 1 ? "s" : ""}
           </p>
         </div>
         {pCreate && (

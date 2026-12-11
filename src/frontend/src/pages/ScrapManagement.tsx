@@ -201,7 +201,7 @@ export function ScrapManagement() {
           <div>
             <h1 className="text-xl font-bold">Scrap Management</h1>
             <p className="text-sm text-muted-foreground">
-              {scrapRecords.length} records
+              {scrapRecords.length} record{scrapRecords.length !== 1 ? "s" : ""}
             </p>
           </div>
         </div>

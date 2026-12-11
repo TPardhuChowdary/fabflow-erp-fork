@@ -43,6 +43,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { useAuth } from "../AuthContext";
 import { StatusBadge } from "../components/StatusBadge";
+import { todayIST } from "../lib/businessDate";
 import { updateInvoiceReminderRemote } from "../lib/invoicesApi";
 import { createPaymentRemote } from "../lib/paymentsApi";
 import {
@@ -243,7 +244,7 @@ function PaymentsInner() {
   const [form, setForm] = useState({
     invoiceId: "",
     amount: "",
-    paymentDate: new Date().toISOString().split("T")[0],
+    paymentDate: todayIST(),
     mode: "NEFT" as PaymentMode,
     referenceNo: "",
     notes: "",
@@ -356,7 +357,7 @@ function PaymentsInner() {
       setForm({
         invoiceId: "",
         amount: "",
-        paymentDate: new Date().toISOString().split("T")[0],
+        paymentDate: todayIST(),
         mode: "NEFT",
         referenceNo: "",
         notes: "",
@@ -433,7 +434,7 @@ function PaymentsInner() {
       addReminderLog({
         id: crypto.randomUUID(),
         invoiceId,
-        date: new Date().toISOString().split("T")[0],
+        date: todayIST(),
         method,
         type: reminderType,
         status,
@@ -554,7 +555,7 @@ function PaymentsInner() {
         <div>
           <h1 className="text-xl font-bold">Payment Tracking</h1>
           <p className="text-sm text-muted-foreground">
-            {payments.length} payments recorded
+            {payments.length} payment{payments.length !== 1 ? "s" : ""} recorded
           </p>
         </div>
         {pCreate && (

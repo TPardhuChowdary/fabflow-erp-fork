@@ -89,6 +89,7 @@ import type {
   ServiceRecord,
   ServiceType,
 } from "../types";
+import { todayIST } from "../lib/businessDate";
 
 const SERVICE_TYPES: ServiceType[] = [
   "Preventive",
@@ -578,7 +579,7 @@ export function MachineDetail({
 
   function openNewSvc() {
     setSvcForm({
-      serviceDate: new Date().toISOString().split("T")[0],
+      serviceDate: todayIST(),
       machineCondition: "Good",
       performedBy: "Internal",
       status: "Completed",

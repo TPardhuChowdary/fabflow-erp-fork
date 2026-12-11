@@ -45,6 +45,7 @@ import type {
   ProductionMaterialTransaction,
   ProjectProductionStage,
 } from "@/types";
+import { nowIST } from "@/lib/businessDate";
 
 interface Props {
   projectId: string;
@@ -137,7 +138,7 @@ function emptyForm(): FormState {
     outputUom: "",
     rejectedQty: "0",
     notes: "",
-    eventTime: new Date().toISOString().slice(0, 16),
+    eventTime: nowIST(),
   };
 }
 

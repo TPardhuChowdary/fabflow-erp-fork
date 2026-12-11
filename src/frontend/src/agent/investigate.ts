@@ -142,7 +142,7 @@ function formatCustomerStatusReport(
   data: CustomerOverview,
   caveats?: string[],
 ): string {
-  const { customer, orders, openInvoices } = data;
+  const { customer, orders, openInvoices, receivables } = data;
   if (orders.length === 0) {
     return `${customer.name} has no projects/orders recorded in FabFlow yet.`;
   }
@@ -186,12 +186,8 @@ function formatCustomerStatusReport(
   }
 
   if (openInvoices.length > 0) {
-    const totalDue = openInvoices.reduce(
-      (sum, i) => sum + (i.totalAmount - i.paidAmount),
-      0,
-    );
     lines.push(
-      `${openInvoices.length} open invoice(s), ₹${totalDue.toLocaleString("en-IN")} outstanding.`,
+      `${openInvoices.length} open invoice(s), ₹${receivables.outstanding.toLocaleString("en-IN")} outstanding (GST included).`,
     );
   }
 

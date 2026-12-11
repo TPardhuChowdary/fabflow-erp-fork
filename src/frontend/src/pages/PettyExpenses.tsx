@@ -73,6 +73,7 @@ import type {
   VehicleExpenseType,
   Vendor,
 } from "../types";
+import { todayIST } from "../lib/businessDate";
 
 const EXPENSE_TYPES: PettyExpenseType[] = [
   "Material",
@@ -435,7 +436,7 @@ function PettyExpensesInner({
 
   // Fix 1: emptyForm with safe defaults (amount=0, not "")
   const emptyForm = () => ({
-    date: new Date().toISOString().split("T")[0],
+    date: todayIST(),
     employeeId: "",
     amount: 0 as string | number,
     expenseType: "Misc" as PettyExpenseType,
@@ -454,7 +455,7 @@ function PettyExpensesInner({
   // Expense Float state
   const emptyFloatForm = () => ({
     employeeId: "",
-    issuedDate: new Date().toISOString().split("T")[0],
+    issuedDate: todayIST(),
     issuedAmount: 0 as number,
     purpose: "",
     notes: "",
@@ -942,7 +943,7 @@ function PettyExpensesInner({
       toast.error("Add at least one purchased item or a returned amount");
       return;
     }
-    const today = new Date().toISOString().split("T")[0];
+    const today = todayIST();
     setIsSettling(true);
     try {
       if (settleItems.length > 0) {
@@ -1549,7 +1550,8 @@ function PettyExpensesInner({
                   {fmt(totalCompany + totalPersonal)}
                 </p>
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  {(pettyExpenses || []).length} records
+                  {(pettyExpenses || []).length} record
+                  {(pettyExpenses || []).length !== 1 ? "s" : ""}
                 </p>
               </CardContent>
             </Card>

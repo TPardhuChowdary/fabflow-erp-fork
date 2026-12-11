@@ -15,6 +15,7 @@ import {
   recordMaterialPurchaseRemote,
   updateBomRequisitionStatusRemote,
 } from "@/lib/bomItemsApi";
+import { todayIST } from "@/lib/businessDate";
 import {
   computeNextCpoNumber,
   createCompanyPORemote,
@@ -1458,8 +1459,7 @@ export const createEmployeeAction: AgentAction = {
     phone: (p.phone as string) || "",
     role: (p.role as string) || "employee",
     monthlySalary: p.monthlySalary ? Number(p.monthlySalary) : 0,
-    joiningDate:
-      (p.joiningDate as string) || new Date().toISOString().slice(0, 10),
+    joiningDate: (p.joiningDate as string) || todayIST(),
   }),
   execute: async (p): Promise<AgentActionOutcome> => {
     const result = await createEmployeeRemote({
@@ -1897,8 +1897,7 @@ export const recordMaterialPurchase: AgentAction = {
     unit: required(p, "unit"),
     supplierName: (p.supplierName as string) || "",
     vendorId: (p.vendorId as string) || "",
-    purchaseDate:
-      (p.purchaseDate as string) || new Date().toISOString().slice(0, 10),
+    purchaseDate: (p.purchaseDate as string) || todayIST(),
   }),
   execute: async (p): Promise<AgentActionOutcome> => {
     const s = useStore.getState();
@@ -2527,9 +2526,7 @@ export const createInvoice: AgentAction = {
       (() => {
         const daysMatch = paymentTerms.match(/\d+/);
         const days = daysMatch ? Number.parseInt(daysMatch[0], 10) : 30;
-        const base = new Date(
-          invoiceDate || new Date().toISOString().split("T")[0],
-        );
+        const base = new Date(invoiceDate || todayIST());
         if (Number.isNaN(base.getTime())) return "";
         base.setDate(base.getDate() + days);
         return base.toISOString().split("T")[0];
@@ -2787,7 +2784,7 @@ export const createQuotation: AgentAction = {
     const revResult = await createQuotationRevisionRemote({
       quotationId: result.data.id,
       revisionNumber: 1,
-      revisionDate: new Date().toISOString().split("T")[0],
+      revisionDate: todayIST(),
       lineItems,
       subtotal,
       applyGST,
@@ -3425,8 +3422,7 @@ export const recordPayablePayment: AgentAction = {
       payableId: required(p, "payableId"),
       amount: requiredNumber(p, "amount"),
       mode: mode as PaymentMode,
-      paymentDate:
-        (p.paymentDate as string) || new Date().toISOString().slice(0, 10),
+      paymentDate: (p.paymentDate as string) || todayIST(),
       referenceNo: (p.referenceNo as string) || "",
       notes: (p.notes as string) || "",
     };
@@ -3939,7 +3935,7 @@ export const recordMachineServiceUsage: AgentAction = {
     projectId: required(p, "projectId"),
     billableServiceId: required(p, "billableServiceId"),
     quantity: requiredNumber(p, "quantity"),
-    usageDate: (p.usageDate as string) || new Date().toISOString().slice(0, 10),
+    usageDate: (p.usageDate as string) || todayIST(),
     notes: (p.notes as string) || "",
   }),
   execute: async (p): Promise<AgentActionOutcome> => {
@@ -4245,8 +4241,7 @@ export const createExpenseFloat: AgentAction = {
   validate: (p) => ({
     employeeId: required(p, "employeeId"),
     issuedAmount: requiredNumber(p, "issuedAmount"),
-    issuedDate:
-      (p.issuedDate as string) || new Date().toISOString().slice(0, 10),
+    issuedDate: (p.issuedDate as string) || todayIST(),
     purpose: (p.purpose as string) || "",
     notes: (p.notes as string) || "",
     projectId: (p.projectId as string) || "",
@@ -4412,7 +4407,7 @@ export const createPettyExpense: AgentAction = {
     return {
       employeeId: required(p, "employeeId"),
       amount: requiredNumber(p, "amount"),
-      date: (p.date as string) || new Date().toISOString().slice(0, 10),
+      date: (p.date as string) || todayIST(),
       expenseType: expenseType as PettyExpenseType,
       expenseMode: expenseMode as PettyExpenseMode,
       projectId: (p.projectId as string) || "",
@@ -4527,7 +4522,7 @@ export const createSalaryAdvance: AgentAction = {
     return {
       employeeId: required(p, "employeeId"),
       amount: requiredNumber(p, "amount"),
-      date: (p.date as string) || new Date().toISOString().slice(0, 10),
+      date: (p.date as string) || todayIST(),
       reason: (p.reason as string) || "",
       signatureData,
     };

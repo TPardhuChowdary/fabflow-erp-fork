@@ -10,9 +10,28 @@ export interface ProjectCommercial {
   customerPOs: MasterPO[];
 }
 
-const touchesProject = (inv: Invoice, projectId: string) =>
-  inv.projectId === projectId ||
-  (inv.lineItems ?? []).some((li) => li.projectId === projectId);
+/** Every project an invoice belongs to — its header project and each line's
+ *  project — each once, header first. */
+export const invoiceProjectIds = (inv: Invoice): string[] => [
+  ...new Set(
+    [inv.projectId, ...(inv.lineItems ?? []).map((li) => li.projectId)].filter(
+      (id): id is string => !!id,
+    ),
+  ),
+];
+
+/** Names of the projects an invoice belongs to, unique, in invoiceProjectIds order. */
+export const invoiceProjectNames = (
+  inv: Invoice,
+  projects: Pick<Project, "id" | "projectName">[],
+): string[] =>
+  invoiceProjectIds(inv).flatMap((id) => {
+    const name = projects.find((p) => p.id === id)?.projectName;
+    return name ? [name] : [];
+  });
+
+export const touchesProject = (inv: Invoice, projectId: string) =>
+  invoiceProjectIds(inv).includes(projectId);
 
 export function projectCommercial(
   projectId: string,

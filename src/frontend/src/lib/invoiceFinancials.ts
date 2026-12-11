@@ -1,0 +1,178 @@
+import type { Invoice } from "../types";
+
+// ONE place for invoice money. Every screen, export and agent answer that
+// reports revenue, GST, receivables or a project's share of them goes through
+// here, so they cannot disagree.
+//
+// The five metrics (rupees), straight from the stored invoice — no tax is
+// recomputed and no payment is touched:
+//   taxable      revenue excluding GST         invoice.subtotal
+//   gst          GST                           gross - taxable
+//   gross        invoice value including GST   invoice.totalAmount
+//   paid         payments received             invoice.paidAmount (kept in step with the payments table by paymentsApi.ts)
+//   outstanding  receivable, GST included      gross - paid
+//
+// Which metric where:  project profitability -> taxable   |   receivables / what a
+// customer owes -> outstanding (GST included)   |   cash received -> paid.
+// Proforma invoices are not a confirmed sale: never revenue, never a receivable.
+//
+// A multi-project invoice is split across its projects by line value (ex-GST):
+//   - a line belongs to its own project; a line with none belongs to the
+//     invoice's header project; with neither it is UNALLOCATED.
+//   - all five metrics are split in whole paise (largest remainder), and paid is
+//     split pro-rata to each project's gross. So projects + UNALLOCATED always
+//     add up to the invoice exactly: nothing lost, nothing counted twice.
+//   - ties on a leftover paisa go to the lower project id, UNALLOCATED last, so the
+//     result never depends on the order of the lines.
+
+export interface Money {
+  taxable: number;
+  gst: number;
+  gross: number;
+  paid: number;
+  outstanding: number;
+}
+
+/** Key for the part of an invoice no project owns (no line project and no header project). */
+export const UNALLOCATED = "";
+
+export const isTaxInvoice = (inv: Pick<Invoice, "invoiceType">) =>
+  (inv.invoiceType ?? "tax") !== "proforma";
+
+const paise = (rupees: number) => Math.round((rupees || 0) * 100);
+const rupees = (p: number) => p / 100;
+const FIELDS = ["taxable", "gst", "gross", "paid", "outstanding"] as const;
+
+/** Exact sum of money amounts (in paise, so no float drift). */
+export function sumMoney(list: Money[]): Money {
+  const t = { taxable: 0, gst: 0, gross: 0, paid: 0, outstanding: 0 };
+  for (const m of list) for (const f of FIELDS) t[f] += paise(m[f]);
+  return Object.fromEntries(
+    FIELDS.map((f) => [f, rupees(t[f])]),
+  ) as unknown as Money;
+}
+
+/** The whole invoice, unsplit. */
+export function invoiceMetrics(inv: Invoice): Money {
+  const lines = (inv.lineItems ?? []).reduce(
+    (a, li) => a + (li.amount ?? 0),
+    0,
+  );
+  const taxable = paise(inv.subtotal) > 0 ? inv.subtotal : lines; // legacy rows without a subtotal
+  return {
+    taxable: rupees(paise(taxable)),
+    gst: rupees(paise(inv.totalAmount) - paise(taxable)),
+    gross: rupees(paise(inv.totalAmount)),
+    paid: rupees(paise(inv.paidAmount)),
+    outstanding: rupees(paise(inv.totalAmount) - paise(inv.paidAmount)),
+  };
+}
+
+// Largest-remainder split of `total` paise over integer weights (negative
+// weights allowed: a discount line). BigInt keeps it exact for any invoice size.
+function split(
+  total: number,
+  weights: [string, number][],
+): Map<string, number> {
+  const out = new Map(weights.map(([k]) => [k, 0]));
+  const sum = weights.reduce((a, [, w]) => a + w, 0);
+  if (total === 0 || !(sum > 0)) return out;
+  const sign = total < 0 ? -1 : 1;
+  const t = BigInt(Math.abs(total));
+  const d = BigInt(sum);
+  const parts = weights.map(([key, w]) => {
+    const n = t * BigInt(w);
+    let whole = n / d;
+    let rem = n % d;
+    if (rem < BigInt(0)) {
+      whole -= BigInt(1); // floor, so the leftovers below are always >= 0
+      rem += d;
+    }
+    return { key, whole: Number(whole), rem };
+  });
+  const left = Math.abs(total) - parts.reduce((a, p) => a + p.whole, 0);
+  parts.sort((a, b) =>
+    a.rem !== b.rem
+      ? a.rem > b.rem
+        ? -1
+        : 1
+      : a.key === b.key
+        ? 0
+        : a.key === UNALLOCATED
+          ? 1
+          : b.key === UNALLOCATED || a.key < b.key
+            ? -1
+            : 1,
+  );
+  parts.forEach((p, i) =>
+    out.set(p.key, sign * (p.whole + (i < left ? 1 : 0))),
+  );
+  return out;
+}
+
+/** How one invoice divides between projects (and UNALLOCATED). Keys with no line and no header are absent. */
+export function allocateInvoice(inv: Invoice): Map<string, Money> {
+  const m = invoiceMetrics(inv);
+  const byKey = new Map<string, number>();
+  for (const li of inv.lineItems ?? []) {
+    const key = li.projectId || inv.projectId || UNALLOCATED;
+    byKey.set(key, (byKey.get(key) ?? 0) + paise(li.amount));
+  }
+  let weights = [...byKey];
+  if (!(weights.reduce((a, [, w]) => a + w, 0) > 0))
+    weights = [[inv.projectId || UNALLOCATED, 1]]; // no usable line values: the header decides
+
+  const taxable = split(paise(m.taxable), weights);
+  const gst = split(paise(m.gst), weights);
+  const gross = new Map(
+    weights.map(([k]) => [k, taxable.get(k)! + gst.get(k)!]),
+  );
+  const grossWeights = weights.map(
+    ([k]) => [k, gross.get(k)!] as [string, number],
+  );
+  const paid = split(
+    paise(m.paid),
+    grossWeights.reduce((a, [, w]) => a + w, 0) > 0 ? grossWeights : weights,
+  );
+  return new Map(
+    weights.map(([k]) => [
+      k,
+      {
+        taxable: rupees(taxable.get(k)!),
+        gst: rupees(gst.get(k)!),
+        gross: rupees(gross.get(k)!),
+        paid: rupees(paid.get(k)!),
+        outstanding: rupees(gross.get(k)! - paid.get(k)!),
+      },
+    ]),
+  );
+}
+
+/** One project's share of one invoice; undefined when the invoice gives it none. */
+export const projectShare = (
+  inv: Invoice,
+  projectId: string,
+): Money | undefined => allocateInvoice(inv).get(projectId);
+
+export interface ProjectFinancials {
+  /** Sum of the shares below. */
+  totals: Money;
+  /** Counted invoices: tax (non-proforma) invoices that carry a share of this project. */
+  invoices: { invoice: Invoice; share: Money }[];
+}
+
+/** One project's money from any list of invoices. */
+export function projectFinancials(
+  invoices: Invoice[],
+  projectId: string,
+): ProjectFinancials {
+  const rows = invoices.filter(isTaxInvoice).flatMap((invoice) => {
+    const share = projectShare(invoice, projectId);
+    return share ? [{ invoice, share }] : [];
+  });
+  return { totals: sumMoney(rows.map((r) => r.share)), invoices: rows };
+}
+
+/** Whole-invoice totals of any list of invoices (a customer, an order, everything): tax invoices only. */
+export const invoiceTotals = (invoices: Invoice[]): Money =>
+  sumMoney(invoices.filter(isTaxInvoice).map(invoiceMetrics));

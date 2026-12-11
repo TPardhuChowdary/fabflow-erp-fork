@@ -64,6 +64,7 @@ import {
 import { useStore } from "../store";
 import type { Employee, EmploymentType, UserRole } from "../types";
 import { uploadPhoto } from "../utils/photoStorage";
+import { todayIST } from "../lib/businessDate";
 
 // Same chart-token role-identity mapping as components/Layout.tsx's
 // ROLE_BADGE — one consistent set of role colors across the whole app,
@@ -288,7 +289,7 @@ export function Employees({ onViewEmployee }: Props) {
       // exactly as reasonable a default as the day the record was
       // actually created, and consistent with this same "never send a
       // blank required value" convention every other field here follows.
-      joiningDate: form.joiningDate || new Date().toISOString().slice(0, 10),
+      joiningDate: form.joiningDate || todayIST(),
       // No DB representation for userId - left unset here, filled in
       // below from the real Supabase Auth account created via
       // createOrgUser() (same provisioning path as Settings -> Users;

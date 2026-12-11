@@ -93,6 +93,7 @@ import type {
   JobCardStatus,
   SalaryPayment,
 } from "../types";
+import { todayIST } from "@/lib/businessDate";
 
 interface Props {
   employeeId: string;
@@ -234,12 +235,12 @@ export function EmployeeDetail({ employeeId, onBack, initialTab }: Props) {
   const [salaryForm, setSalaryForm] = useState({
     month: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`,
     amount: "",
-    paymentDate: new Date().toISOString().split("T")[0],
+    paymentDate: todayIST(),
     notes: "",
   });
   const [advanceForm, setAdvanceForm] = useState({
     amount: "",
-    date: new Date().toISOString().split("T")[0],
+    date: todayIST(),
     reason: "",
   });
 
@@ -282,7 +283,7 @@ export function EmployeeDetail({ employeeId, onBack, initialTab }: Props) {
     amount: "",
     relatedJobCardId: "",
     notes: "",
-    awardedAt: now.toISOString().split("T")[0],
+    awardedAt: todayIST(now),
   });
 
   // canViewEmp/canEditEmp are computed earlier now (see above the
@@ -524,7 +525,7 @@ export function EmployeeDetail({ employeeId, onBack, initialTab }: Props) {
         amount: "",
         relatedJobCardId: "",
         notes: "",
-        awardedAt: now.toISOString().split("T")[0],
+        awardedAt: todayIST(now),
       });
       setRewardDialogOpen(false);
     } finally {
@@ -744,7 +745,7 @@ export function EmployeeDetail({ employeeId, onBack, initialTab }: Props) {
     setPendingAdvance(null);
     setAdvanceForm({
       amount: "",
-      date: new Date().toISOString().split("T")[0],
+      date: todayIST(),
       reason: "",
     });
     // SignaturePad no longer closes itself after a successful save (see
@@ -873,7 +874,7 @@ export function EmployeeDetail({ employeeId, onBack, initialTab }: Props) {
         documentType: docForm.documentType,
         fileData: pendingFile.fileData,
         fileMimeType: pendingFile.fileMimeType,
-        uploadDate: new Date().toISOString().split("T")[0],
+        uploadDate: todayIST(),
         expiryDate: docForm.expiryDate || undefined,
         notes: docForm.notes || undefined,
         uploadedAt: now,
@@ -908,7 +909,7 @@ export function EmployeeDetail({ employeeId, onBack, initialTab }: Props) {
         documentType: docForm.documentType,
         fileData: pendingFile.fileData,
         fileMimeType: pendingFile.fileMimeType,
-        uploadDate: new Date().toISOString().split("T")[0],
+        uploadDate: todayIST(),
         expiryDate: docForm.expiryDate || undefined,
         notes: docForm.notes || undefined,
         uploadedAt: now,

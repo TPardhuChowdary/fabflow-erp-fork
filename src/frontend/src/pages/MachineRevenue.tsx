@@ -43,6 +43,7 @@ import {
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useAuth } from "../AuthContext";
+import { todayIST } from "../lib/businessDate";
 import {
   addServiceRateRemote,
   createBillableServiceRemote,
@@ -410,7 +411,7 @@ export function MachineRevenue() {
     setEditingUsage(null);
     setUsageForm({
       projectId: "",
-      usageDate: new Date().toISOString().slice(0, 10),
+      usageDate: todayIST(),
       quantity: "",
       notes: "",
     });

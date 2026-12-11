@@ -19,6 +19,7 @@ import { persist } from "zustand/middleware";
 // regular (non-repeat-order) save path already uses — no new API, no
 // schema change, no behavior change beyond "also persisted."
 import { createBomItemRemote } from "./lib/bomItemsApi";
+import { todayIST } from "./lib/businessDate";
 import type { CompanyProfileSettings } from "./lib/companySettingsApi";
 import { hydrateBomRequisitions } from "./lib/hydration";
 import { upsertInternalCostingRemote } from "./lib/internalCostingApi";
@@ -3777,7 +3778,7 @@ export const useStore = create<Store>()(
           id: crypto.randomUUID(),
           machineId,
           serviceNumber: svcNumber,
-          serviceDate: new Date().toISOString().split("T")[0],
+          serviceDate: todayIST(),
           serviceType: "Breakdown",
           performedBy: "Internal",
           serviceCost: 0,

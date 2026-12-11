@@ -33,6 +33,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { todayIST } from "@/lib/businessDate";
 import {
   convertDcToInvoiceRemote,
   convertQuotationToDcRemote,
@@ -192,9 +193,7 @@ export function QuotationToDcDialog({
   } | null>(null);
   const [quantity, setQuantity] = useState("");
   const [receiverName, setReceiverName] = useState("");
-  const [dispatchDate, setDispatchDate] = useState(
-    new Date().toISOString().slice(0, 10),
-  );
+  const [dispatchDate, setDispatchDate] = useState(todayIST());
   const [vehicleNo, setVehicleNo] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -382,6 +381,7 @@ export function QuotationToInvoiceDialog({
     setSubmitting(true);
     const res = await convertQuotationToInvoiceRemote({
       quotationId: quotation.id,
+      invoiceDate: todayIST(), // else the database stamps its own UTC date
       quantity: qty,
       lineItems,
       cgstRate: quotation.cgstRate,
@@ -578,6 +578,7 @@ export function DcToInvoiceDialog({
     }
     setSubmitting(true);
     const res = await convertDcToInvoiceRemote({
+      invoiceDate: todayIST(), // else the database stamps its own UTC date
       dcs: allocations,
       lineItems,
       paymentTerms,

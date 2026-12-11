@@ -25,6 +25,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { todayIST } from "@/lib/businessDate";
 import {
   createPayablePaymentRemote,
   createPayableRemote,
@@ -88,7 +89,7 @@ function StatusBadge({ payable }: { payable: Payable }) {
 }
 
 const fmt = (n: number) => `₹${n.toLocaleString("en-IN")}`;
-const today = () => new Date().toISOString().split("T")[0];
+const today = () => todayIST();
 
 export function Payables() {
   const { currentUser } = useAuth();

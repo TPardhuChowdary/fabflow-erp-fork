@@ -1,6 +1,8 @@
 // Run: npx tsx src/lib/projectCommercial.test.ts
 import type { Invoice, MasterPO, Quotation } from "../types";
 import {
+  invoiceProjectIds,
+  invoiceProjectNames,
   invoiceReferenceSummary,
   projectCommercial,
 } from "./projectCommercial";
@@ -88,6 +90,81 @@ eq(
     }),
   ),
   "PO No: 4500-012/A · Work Order: WO-7 · Indent: K9",
+);
+// Monthly Export "Project" column: header + line-item projects, unique, no totals touched
+const lineP = (...ids: (string | undefined)[]) =>
+  ids.map((projectId) => ({ projectId })) as never;
+const projs = [
+  { id: "P1", projectName: "Alpha" },
+  { id: "P2", projectName: "Beta" },
+  { id: "P3", projectName: "Gamma" },
+];
+const names = (i: Invoice) => invoiceProjectNames(i, projs);
+eq(
+  "project ids: header only",
+  invoiceProjectIds(inv("a", { projectId: "P1" })),
+  ["P1"],
+);
+eq(
+  "project ids: line items only (no header project)",
+  invoiceProjectIds(inv("a", { lineItems: lineP("P2", "P3") })),
+  ["P2", "P3"],
+);
+eq(
+  "project ids: header + same project on lines is not duplicated",
+  invoiceProjectIds(
+    inv("a", { projectId: "P1", lineItems: lineP("P1", "P1") }),
+  ),
+  ["P1"],
+);
+eq(
+  "project ids: header first, then new line projects in order, each once",
+  invoiceProjectIds(
+    inv("a", {
+      projectId: "P2",
+      lineItems: lineP("P3", "P1", "P3", undefined, "P2"),
+    }),
+  ),
+  ["P2", "P3", "P1"],
+);
+eq("project ids: none", invoiceProjectIds(inv("a")), []);
+eq(
+  "project names: header + line projects, unique",
+  names(inv("a", { projectId: "P1", lineItems: lineP("P2", "P1", "P2") })),
+  ["Alpha", "Beta"],
+);
+eq(
+  "project names: a project that no longer exists is skipped, not shown blank",
+  names(inv("a", { projectId: "GONE", lineItems: lineP("P3") })),
+  ["Gamma"],
+);
+eq(
+  "project names: nothing associated -> empty (page shows the dash)",
+  names(inv("a")),
+  [],
+);
+const frozen = inv("a", {
+  projectId: "P1",
+  subtotal: 1000,
+  lineItems: lineP("P2"),
+});
+const before = JSON.stringify(frozen);
+names(frozen);
+eq(
+  "project lookup does not alter the invoice (totals/relationships untouched)",
+  JSON.stringify(frozen),
+  before,
+);
+eq(
+  "project page still finds the invoice via a line-only project",
+  ids(
+    projectCommercial("P2", undefined, {
+      quotations: [],
+      masterPOs: [],
+      invoices: [frozen],
+    }).invoices,
+  ),
+  ["a"],
 );
 if (fail) process.exit(1);
 console.log("all passed");

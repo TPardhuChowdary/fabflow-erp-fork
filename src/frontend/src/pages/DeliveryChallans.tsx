@@ -84,6 +84,7 @@ import type {
   DispatchMethod,
   Project,
 } from "../types";
+import { todayIST } from "@/lib/businessDate";
 
 export const DISPATCH_METHODS: DispatchMethod[] = [
   "Company Vehicle",
@@ -123,7 +124,7 @@ const emptyForm = (): DCForm => ({
   lrNumber: "",
   collectedBy: "",
   mobileNumber: "",
-  dispatchDate: new Date().toISOString().split("T")[0],
+  dispatchDate: todayIST(),
   receiverName: "",
   dispatchQtys: {},
   useCustomerAddress: true,

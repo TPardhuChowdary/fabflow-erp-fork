@@ -27,7 +27,10 @@ import {
   invoicesInMonth,
   totalsOf,
 } from "../lib/monthlyInvoices";
-import { invoiceReferenceSummary } from "../lib/projectCommercial";
+import {
+  invoiceProjectNames,
+  invoiceReferenceSummary,
+} from "../lib/projectCommercial";
 import { canView } from "../permissions";
 import { useStore } from "../store";
 
@@ -175,7 +178,7 @@ export function MonthlyInvoiceExport() {
       );
     else
       toast.success(
-        `${parts.length} invoices combined — choose “Save as PDF”.`,
+        `${parts.length} invoice${parts.length === 1 ? "" : "s"} combined — choose “Save as PDF”.`,
       );
   };
 
@@ -328,8 +331,7 @@ export function MonthlyInvoiceExport() {
                     {invoiceReferenceSummary(inv) || "—"}
                   </TableCell>
                   <TableCell>
-                    {(projects || []).find((p) => p.id === inv.projectId)
-                      ?.projectName || "—"}
+                    {invoiceProjectNames(inv, projects || []).join(", ") || "—"}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">
                     {inr(inv.subtotal)}
@@ -346,7 +348,8 @@ export function MonthlyInvoiceExport() {
               <TableRow className="bg-muted/40 font-semibold">
                 <TableCell />
                 <TableCell colSpan={5}>
-                  {MONTHS[month - 1]} {year} — {rows.length} invoices
+                  {MONTHS[month - 1]} {year} — {rows.length} invoice
+                  {rows.length !== 1 ? "s" : ""}
                 </TableCell>
                 <TableCell className="text-right tabular-nums">
                   {inr(monthTotals.taxable)}

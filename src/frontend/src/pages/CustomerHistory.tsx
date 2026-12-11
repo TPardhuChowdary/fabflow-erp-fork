@@ -14,6 +14,7 @@ import { useAuth } from "../AuthContext";
 import { InvoicePrintView } from "../components/InvoicePrintView";
 import { QuotationPrintView } from "../components/QuotationPrintView";
 import { StatusBadge } from "../components/StatusBadge";
+import { invoiceTotals } from "../lib/invoiceFinancials";
 import { getCustomerVisibleName } from "../lib/utils";
 import { canView } from "../permissions";
 import { useStore } from "../store";
@@ -59,12 +60,9 @@ export function CustomerHistory({
     .sort((a, b) => b.createdAt - a.createdAt);
 
   // Analytics
-  const totalRevenue = custInvoices.reduce(
-    (s, i) => s + (i.totalAmount ?? 0),
-    0,
-  );
-  const totalPaid = custInvoices.reduce((s, i) => s + (i.paidAmount ?? 0), 0);
-  const outstanding = totalRevenue - totalPaid;
+  // Tax invoices only (a proforma is not a sale). Revenue excludes GST; what
+  // the customer owes includes it — lib/invoiceFinancials.ts, same as the ledger.
+  const money = invoiceTotals(custInvoices);
   const acceptedQuotations = custQuotations.filter(
     (q) => q.status === "Accepted",
   ).length;
@@ -202,20 +200,26 @@ export function CustomerHistory({
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <div className="rounded-lg border bg-card p-4">
           <p className="text-xs text-muted-foreground uppercase tracking-wide">
-            Total Revenue
+            Total Revenue (excl. GST)
           </p>
           <p className="text-xl font-bold mt-1 text-success">
-            {fmt(totalRevenue)}
+            {fmt(money.taxable)}
+          </p>
+          <p className="text-[11px] text-muted-foreground mt-0.5">
+            GST {fmt(money.gst)} · Billed incl. GST {fmt(money.gross)}
           </p>
         </div>
         <div className="rounded-lg border bg-card p-4">
           <p className="text-xs text-muted-foreground uppercase tracking-wide">
-            Outstanding
+            Outstanding (incl. GST)
           </p>
           <p
-            className={`text-xl font-bold mt-1 ${outstanding > 0 ? "text-destructive" : "text-muted-foreground"}`}
+            className={`text-xl font-bold mt-1 ${money.outstanding > 0 ? "text-destructive" : "text-muted-foreground"}`}
           >
-            {fmt(outstanding)}
+            {fmt(money.outstanding)}
+          </p>
+          <p className="text-[11px] text-muted-foreground mt-0.5">
+            Received {fmt(money.paid)}
           </p>
         </div>
         <div className="rounded-lg border bg-card p-4">

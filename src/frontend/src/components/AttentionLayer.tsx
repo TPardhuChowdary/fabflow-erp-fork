@@ -34,6 +34,7 @@ import {
   Zap,
 } from "lucide-react";
 import type React from "react";
+import { invoiceTotals } from "../lib/invoiceFinancials";
 import { getStageInspectionGate } from "../qms/lib/productionGate";
 import { useQmsStore } from "../qms/store/useQmsStore";
 import { useStore } from "../store";
@@ -201,10 +202,7 @@ export function AttentionLayer({ onNavigate }: Props) {
   }
 
   if (overdueInvoices.length > 0) {
-    const total = overdueInvoices.reduce(
-      (s, i) => s + ((i.totalAmount ?? 0) - (i.paidAmount ?? 0)),
-      0,
-    );
+    const total = invoiceTotals(overdueInvoices).outstanding; // GST included
     alerts.push({
       id: "overdue-inv",
       level: "critical",

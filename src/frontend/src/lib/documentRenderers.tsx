@@ -13,6 +13,7 @@ import type {
   Project,
   Quotation,
 } from "../types";
+import { amountInWords } from "./amountInWords";
 import { referenceDateLabel, referenceLabel } from "./invoiceReferences";
 import {
   effectiveInvoiceTerms,
@@ -25,80 +26,6 @@ const fmt = (n: number) => `₹${(Number(n) || 0).toLocaleString("en-IN")}`;
 
 const DEFAULT_PO_TERMS =
   "1. Payment as per agreed terms.\n2. Goods as per specifications.\n3. Subject to local jurisdiction.";
-
-function amountToWords(amount: number): string {
-  const ones = [
-    "",
-    "One",
-    "Two",
-    "Three",
-    "Four",
-    "Five",
-    "Six",
-    "Seven",
-    "Eight",
-    "Nine",
-    "Ten",
-    "Eleven",
-    "Twelve",
-    "Thirteen",
-    "Fourteen",
-    "Fifteen",
-    "Sixteen",
-    "Seventeen",
-    "Eighteen",
-    "Nineteen",
-  ];
-  const tens = [
-    "",
-    "",
-    "Twenty",
-    "Thirty",
-    "Forty",
-    "Fifty",
-    "Sixty",
-    "Seventy",
-    "Eighty",
-    "Ninety",
-  ];
-  function toWords(n: number): string {
-    if (n === 0) return "";
-    if (n < 20) return `${ones[n]} `;
-    if (n < 100)
-      return `${tens[Math.floor(n / 10)]}${n % 10 ? ` ${ones[n % 10]}` : ""} `;
-    if (n < 1000)
-      return `${ones[Math.floor(n / 100)]} Hundred ${toWords(n % 100)}`;
-    if (n < 100000)
-      return `${toWords(Math.floor(n / 1000))}Thousand ${toWords(n % 1000)}`;
-    if (n < 10000000)
-      return `${toWords(Math.floor(n / 100000))}Lakh ${toWords(n % 100000)}`;
-    return `${toWords(Math.floor(n / 10000000))}Crore ${toWords(n % 10000000)}`;
-  }
-  const rupees = Math.floor(amount);
-  const paise = Math.round((amount - rupees) * 100);
-  let words = toWords(rupees).trim();
-  if (!words) words = "Zero";
-  words =
-    words.charAt(0).toUpperCase() +
-    words
-      .slice(1)
-      .toLowerCase()
-      .replace(/\b\w/g, (c) => c.toUpperCase());
-  if (paise > 0) words += ` and ${toWords(paise).trim()} Paise`;
-  return `${words} Only`;
-}
-
-/** Quotation-only wrapper around amountToWords that fixes a pre-existing
- * capitalization bug (the shared function's title-casing produces e.g.
- * "ELeven..." instead of "Eleven..."). Scoped to Quotation on purpose —
- * Invoice/PO keep calling the original amountToWords unchanged, per the
- * requirement that those documents continue exactly as they do today. */
-function quotationAmountToWords(amount: number): string {
-  return amountToWords(amount).replace(
-    /^(\p{Lu})(\p{Lu})/u,
-    (_m, first, second) => first + second.toLowerCase(),
-  );
-}
 
 const HIDDEN_STYLE: React.CSSProperties = {
   width: "794px",
@@ -571,7 +498,7 @@ export function InvoiceDocContent({
           Amount in Words:{" "}
         </span>
         <span style={{ fontStyle: "italic" }}>
-          {amountToWords(invoice.totalAmount ?? 0)}
+          {amountInWords(invoice.totalAmount ?? 0)}
         </span>
       </div>
 
@@ -1053,9 +980,7 @@ export function QuotationDocContent({
         <span style={{ fontWeight: "700", color: "#444" }}>
           Amount in Words:{" "}
         </span>
-        <span style={{ fontStyle: "italic" }}>
-          {quotationAmountToWords(subtotal)}
-        </span>
+        <span style={{ fontStyle: "italic" }}>{amountInWords(subtotal)}</span>
       </div>
 
       <HighlightedNotes text={notes} />
@@ -1567,7 +1492,7 @@ export function CompanyPODocContent({ id, po, settings }: CompanyPODocProps) {
           Amount in Words:{" "}
         </span>
         <span style={{ fontStyle: "italic" }}>
-          {amountToWords(po.grandTotal ?? 0)}
+          {amountInWords(po.grandTotal ?? 0)}
         </span>
       </div>
 

@@ -33,6 +33,7 @@ import {
   recordMaterialPurchaseRemote,
   updateBomRequisitionStatusRemote,
 } from "../lib/bomItemsApi";
+import { todayIST } from "../lib/businessDate";
 import { hydrateBomRequisitions } from "../lib/hydration";
 import { canApprove, canCreate, canDelete, canView } from "../permissions";
 import { useStore } from "../store";
@@ -96,7 +97,7 @@ export function MaterialRequisitions() {
     quantity: "",
     supplierName: "",
     vendorId: "",
-    purchaseDate: new Date().toISOString().split("T")[0],
+    purchaseDate: todayIST(),
   });
   const [isPurchasing, setIsPurchasing] = useState(false);
 
@@ -166,7 +167,7 @@ export function MaterialRequisitions() {
       quantity: String(req.shortageQty || req.requiredQty || ""),
       supplierName: "",
       vendorId: "",
-      purchaseDate: new Date().toISOString().split("T")[0],
+      purchaseDate: todayIST(),
     });
   }
 
@@ -176,7 +177,7 @@ export function MaterialRequisitions() {
       quantity: "",
       supplierName: "",
       vendorId: "",
-      purchaseDate: new Date().toISOString().split("T")[0],
+      purchaseDate: todayIST(),
     });
   }
 

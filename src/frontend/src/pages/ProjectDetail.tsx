@@ -40,6 +40,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { todayIST } from "@/lib/businessDate";
 import { isCustomerProfileComplete } from "@/lib/customersApi";
 import { printDocument } from "@/lib/documentUtils";
 import { cn } from "@/lib/utils";
@@ -103,6 +104,11 @@ import {
   restoreInventoryStockRemote,
   updateInventoryUsageRemote,
 } from "../lib/inventoryUsagesApi";
+import {
+  isTaxInvoice,
+  projectFinancials,
+  projectShare,
+} from "../lib/invoiceFinancials";
 import {
   createOutsourcedWorkRemote,
   deleteOutsourcedWorkRemote,
@@ -323,7 +329,8 @@ const SYSTEM_ACTIVITY_TYPE_LABELS: Record<string, string> = {
  * snake_case to begin with. */
 function activityTypeLabel(type: string): string {
   if (TIMELINE_EVENT_TYPE_LABELS[type]) return TIMELINE_EVENT_TYPE_LABELS[type];
-  if (SYSTEM_ACTIVITY_TYPE_LABELS[type]) return SYSTEM_ACTIVITY_TYPE_LABELS[type];
+  if (SYSTEM_ACTIVITY_TYPE_LABELS[type])
+    return SYSTEM_ACTIVITY_TYPE_LABELS[type];
   if (!type) return "Activity";
   if (!type.includes("_")) return type;
   return type
@@ -905,7 +912,7 @@ export function ProjectDetail({
       const result = await createPaymentRemote({
         invoiceId: inv.id,
         amount: amt,
-        paymentDate: new Date().toISOString().split("T")[0],
+        paymentDate: todayIST(),
         mode: "Cash",
         referenceNo: "",
         notes: "Recorded from Project Workspace",
@@ -1030,10 +1037,12 @@ export function ProjectDetail({
   const allProjectInvoices = [...commercial.invoices].sort(
     (a, b) => b.createdAt - a.createdAt,
   );
-  const projectInvoiceBalanceDue = allProjectInvoices.reduce(
-    (sum, inv) => sum + ((inv.totalAmount ?? 0) - (inv.paidAmount ?? 0)),
-    0,
-  );
+  // What this project still owes on its share of each tax invoice (GST included;
+  // payments split pro-rata) — same figures as the Profit & Costing tab.
+  const projectInvoiceBalanceDue = projectFinancials(
+    allProjectInvoices,
+    projectId,
+  ).totals.outstanding;
 
   // Internal costing state
   const [costing, setCosting] = useState<
@@ -1563,7 +1572,7 @@ export function ProjectDetail({
   const [usageForm, setUsageForm] = useState({
     inventoryItemId: "",
     quantityUsed: "",
-    usedDate: new Date().toISOString().split("T")[0],
+    usedDate: todayIST(),
     notes: "",
   });
   const selectedUsageItem: InventoryItem | undefined = inventoryItems.find(
@@ -1614,7 +1623,7 @@ export function ProjectDetail({
     setUsageForm({
       inventoryItemId: "",
       quantityUsed: "",
-      usedDate: new Date().toISOString().split("T")[0],
+      usedDate: todayIST(),
       notes: "",
     });
     setUsageDialog(false);
@@ -7374,15 +7383,14 @@ export function ProjectDetail({
                 const projectCosting = internalCostings.find(
                   (c) => c.projectId === projectId,
                 );
-                const projectInvoices = (invoices || []).filter(
-                  (inv) =>
-                    inv.projectId === projectId &&
-                    inv.invoiceType !== "proforma",
-                );
-                const totalRevenue = projectInvoices.reduce(
-                  (sum, inv) => sum + (inv.totalAmount || 0),
-                  0,
-                );
+                // This project's share of each tax invoice, by line value
+                // (lib/invoiceFinancials.ts) — same invoices as the list below.
+                // Profitability is measured on revenue EXCLUDING GST (GST is
+                // collected for the government, not earned); what the project
+                // still owes — GST included — is shown separately below.
+                const { totals: money, invoices: projectInvoices } =
+                  projectFinancials(commercial.invoices, projectId);
+                const totalRevenue = money.taxable;
                 const projectMaterialUsages = (materialUsages || []).filter(
                   (u) => u.projectId === projectId,
                 );
@@ -7451,7 +7459,7 @@ export function ProjectDetail({
                     <Card>
                       <CardHeader className="pb-2">
                         <CardTitle className="text-sm text-muted-foreground uppercase tracking-wide">
-                          Total Revenue
+                          Total Revenue (excl. GST)
                         </CardTitle>
                       </CardHeader>
                       <CardContent>
@@ -7465,6 +7473,19 @@ export function ProjectDetail({
                           From {projectInvoices.length} tax invoice
                           {projectInvoices.length !== 1 ? "s" : ""}
                         </p>
+                        {projectInvoices.length > 0 && (
+                          <p
+                            className="text-xs text-muted-foreground mt-1"
+                            data-ocid="project-detail.profit.receivables"
+                          >
+                            GST {fmt(money.gst)} · Invoiced incl. GST{" "}
+                            {fmt(money.gross)} · Received {fmt(money.paid)} ·
+                            Outstanding{" "}
+                            <span className="text-warning font-medium">
+                              {fmt(money.outstanding)}
+                            </span>
+                          </p>
+                        )}
                       </CardContent>
                     </Card>
 
@@ -7501,6 +7522,13 @@ export function ProjectDetail({
                           allProjectInvoices.map((inv) => {
                             const balance =
                               (inv.totalAmount ?? 0) - (inv.paidAmount ?? 0);
+                            // Set only when the invoice is split between projects.
+                            const share =
+                              isTaxInvoice(inv) &&
+                              projectShare(inv, projectId)?.gross !==
+                                (inv.totalAmount ?? 0)
+                                ? projectShare(inv, projectId)
+                                : undefined;
                             return (
                               <div
                                 key={inv.id}
@@ -7552,7 +7580,24 @@ export function ProjectDetail({
                                   </div>
                                   <StatusBadge status={inv.status} />
                                 </div>
+                                {share && (
+                                  <p
+                                    className="text-[11px] text-muted-foreground mt-1"
+                                    data-ocid={`project-detail.invoices.share.${inv.id}`}
+                                  >
+                                    This project's share (by line value):{" "}
+                                    <span className="font-medium text-foreground">
+                                      {fmt(share.gross)}
+                                    </span>{" "}
+                                    = {fmt(share.taxable)} + {fmt(share.gst)}{" "}
+                                    GST — paid {fmt(share.paid)}, outstanding{" "}
+                                    <span className="text-warning font-medium">
+                                      {fmt(share.outstanding)}
+                                    </span>
+                                  </p>
+                                )}
                                 <p className="text-xs text-muted-foreground mt-1.5">
+                                  {share && "Whole invoice: "}
                                   {fmt(inv.paidAmount ?? 0)} paid of{" "}
                                   {fmt(inv.totalAmount ?? 0)}
                                   {balance > 0 && (
@@ -8427,8 +8472,8 @@ export function ProjectDetail({
                       </p>
                     )}
                   <p className="text-[11px] text-muted-foreground">
-                    Date: {formatEventDate(eventForm.eventDate)} · Recorded
-                    by: {currentUser?.username ?? "—"}
+                    Date: {formatEventDate(eventForm.eventDate)} · Recorded by:{" "}
+                    {currentUser?.username ?? "—"}
                   </p>
                 </div>
                 <div className="space-y-1">
@@ -8464,9 +8509,7 @@ export function ProjectDetail({
                   <Label className="text-xs">Event Type *</Label>
                   <SearchableSelect
                     value={eventForm.type}
-                    onChange={(v) =>
-                      setEventForm((f) => ({ ...f, type: v }))
-                    }
+                    onChange={(v) => setEventForm((f) => ({ ...f, type: v }))}
                     options={TIMELINE_EVENT_TYPE_OPTIONS.map((o) => ({
                       value: o.value,
                       label: o.label,
@@ -8733,7 +8776,7 @@ export function ProjectDetail({
                   fromStage: moveForm.fromStage,
                   toStage: moveForm.toStage,
                   qty: moveForm.qty,
-                  movementDate: new Date().toISOString().split("T")[0],
+                  movementDate: todayIST(),
                   notes: moveForm.notes || undefined,
                   createdBy: currentUser?.username ?? "system",
                   createdAt: Date.now(),

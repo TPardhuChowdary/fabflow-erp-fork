@@ -291,7 +291,8 @@ export function Customers({ onViewHistory }: Props) {
         <div>
           <h1 className="text-xl font-bold">Customers</h1>
           <p className="text-sm text-muted-foreground">
-            {customers.length} registered customers
+            {customers.length} registered customer
+            {customers.length !== 1 ? "s" : ""}
           </p>
         </div>
         {pCreate && (

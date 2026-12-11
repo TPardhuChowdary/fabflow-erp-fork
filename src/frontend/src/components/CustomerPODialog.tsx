@@ -12,6 +12,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Plus, X } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
+import { todayIST } from "../lib/businessDate";
 import { createMasterPORemote } from "../lib/purchaseOrdersApi";
 import { useStore } from "../store";
 import type { MasterPO, MasterPOItem, PurchaseAttachment } from "../types";
@@ -35,7 +36,7 @@ const blankItem = (): DraftItem => ({
   unitPrice: "",
 });
 
-const todayStr = () => new Date().toISOString().split("T")[0];
+const todayStr = () => todayIST();
 
 interface Props {
   open: boolean;

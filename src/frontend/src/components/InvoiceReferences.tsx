@@ -255,7 +255,9 @@ export function InvoiceReferences({
             <option key={po.id} value={po.id}>
               {po.poNumber}
               {po.poDate ? ` · ${po.poDate}` : ""}
-              {po.items?.length ? ` · ${po.items.length} lines` : ""}
+              {po.items?.length
+                ? ` · ${po.items.length} line${po.items.length === 1 ? "" : "s"}`
+                : ""}
               {po.quotationId ? "" : " · no quotation"}
             </option>
           ))}

@@ -214,8 +214,8 @@ export function PurchaseOrders({
         <div>
           <h1 className="text-xl font-bold">Purchase Orders</h1>
           <p className="text-sm text-muted-foreground">
-            {sorted.length} customer POs &mdash; from quotations or received
-            directly
+            {sorted.length} customer PO{sorted.length !== 1 ? "s" : ""} &mdash;
+            from quotations or received directly
           </p>
         </div>
         {pCreate && (

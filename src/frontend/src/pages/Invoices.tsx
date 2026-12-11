@@ -43,7 +43,7 @@ import {
   X,
 } from "lucide-react";
 import { ShieldOff } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useReducer, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { toast } from "sonner";
@@ -60,10 +60,15 @@ import {
   handleDownload as triggerDownload,
 } from "../lib/documentUtils";
 import { isShipSameAsBill, resolveShipTo } from "../lib/invoiceAddress";
+import {
+  closedInvoiceDialog,
+  invoiceDialogReducer,
+} from "../lib/invoiceDialog";
 import { invoiceMatchesReference } from "../lib/invoiceReferences";
 import { poLineView, sumByPoItem } from "../lib/poLines";
 import { effectiveInvoiceTerms } from "../lib/termsConditions";
 
+import { todayIST } from "@/lib/businessDate";
 import { CustomerSelect } from "../components/CustomerSelect";
 import {
   InvoiceReferences,
@@ -108,7 +113,7 @@ const newItem = (): InvLineItem => ({
   amount: 0,
 });
 
-const todayStr = () => new Date().toISOString().split("T")[0];
+const todayStr = () => todayIST();
 
 const emptyForm = () => ({
   customerId: "",
@@ -206,7 +211,13 @@ export function Invoices({
     addProjectActivity,
     settings,
   } = useStore();
-  const [open, setOpen] = useState(false);
+  // open + editing target live in one reducer (lib/invoiceDialog.ts): closing or
+  // starting a new invoice can never keep a previously edited invoice.
+  const [dialog, dispatchDialog] = useReducer(
+    invoiceDialogReducer<Invoice>,
+    closedInvoiceDialog,
+  );
+  const { open, editing: editingInvoice } = dialog;
   const [selectedQuotationId, setSelectedQuotationId] = useState("");
   const [form, setForm] = useState(emptyForm());
   const [search, setSearch] = useState("");
@@ -289,7 +300,6 @@ export function Invoices({
     win.focus();
     setTimeout(() => win.print(), 300);
   }
-  const [editingInvoice, setEditingInvoice] = useState<Invoice | null>(null);
   // Customer-PO line balances come from the database, never a client counter.
   const ownPoSaved = sumByPoItem(editingInvoice?.lineItems);
   const poBalances = usePoBalances(
@@ -306,12 +316,17 @@ export function Invoices({
     (i) => i.id === deleteInvoiceId,
   );
 
-  const handleAfterSave = () => {
-    setOpen(false);
+  // Single exit for every way of closing (Cancel, X, Escape, overlay, save).
+  const closeDialog = () => {
+    dispatchDialog({ type: "close" });
     setForm(emptyForm());
-    setEditingInvoice(null);
+    setSelectedQuotationId("");
+  };
+
+  const handleAfterSave = () => {
+    closeDialog();
     setIsSaving(false);
-    setTimeout(() => setOpen(false), 0);
+    setTimeout(() => dispatchDialog({ type: "close" }), 0);
   };
 
   // All project names for Description dropdown — use customer-visible names
@@ -420,8 +435,8 @@ export function Invoices({
       ),
       notes: inv.notes ?? "",
     });
-    setEditingInvoice(inv);
-    setOpen(true);
+    setSelectedQuotationId("");
+    dispatchDialog({ type: "edit", invoice: inv });
   };
 
   const handleSave = async () => {
@@ -888,7 +903,8 @@ export function Invoices({
         <div>
           <h1 className="text-xl font-bold">GST Invoices</h1>
           <p className="text-sm text-muted-foreground">
-            {(invoices || []).length} invoices
+            {(invoices || []).length} invoice
+            {(invoices || []).length !== 1 ? "s" : ""}
           </p>
         </div>
         {pCreate && (
@@ -908,7 +924,8 @@ export function Invoices({
                   settings.companyTerms,
                 ),
               });
-              setOpen(true);
+              setSelectedQuotationId("");
+              dispatchDialog({ type: "new" });
             }}
             data-ocid="invoices.create.primary_button"
           >
@@ -1248,11 +1265,7 @@ export function Invoices({
       <Dialog
         open={open}
         onOpenChange={(o) => {
-          setOpen(o);
-          if (!o) {
-            setEditingInvoice(null);
-            setForm(emptyForm());
-          }
+          if (!o) closeDialog(); // X, Escape, overlay click
         }}
       >
         <DialogContent
@@ -1937,7 +1950,9 @@ export function Invoices({
                       invoiceId={editingInvoice?.id}
                       totalAmount={total}
                       ewayBillDocument={editingInvoice?.ewayBillDocument}
-                      onAttached={(updated) => setEditingInvoice(updated)}
+                      onAttached={(updated) =>
+                        dispatchDialog({ type: "refresh", invoice: updated })
+                      }
                     />
                   </div>
                 </div>
@@ -1977,7 +1992,7 @@ export function Invoices({
                 variant="outline"
                 size="sm"
                 type="button"
-                onClick={() => setOpen(false)}
+                onClick={closeDialog}
                 data-ocid="invoices.form.cancel_button"
               >
                 Cancel

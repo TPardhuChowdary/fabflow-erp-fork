@@ -27,6 +27,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { todayIST } from "@/lib/businessDate";
 import { openAttachmentPreview } from "@/lib/utils";
 import {
   AlertOctagon,
@@ -251,7 +252,7 @@ export function Inventory({
     quantityPurchased: "",
     supplierName: "",
     vendorId: "",
-    purchaseDate: new Date().toISOString().split("T")[0],
+    purchaseDate: todayIST(),
     cost: "",
     unitCost: "",
     applyGST: false,
@@ -402,7 +403,7 @@ export function Inventory({
       quantityPurchased: "",
       supplierName: "",
       vendorId: "",
-      purchaseDate: new Date().toISOString().split("T")[0],
+      purchaseDate: todayIST(),
       cost: "",
       unitCost: "",
       applyGST: false,
@@ -421,7 +422,7 @@ export function Inventory({
       quantityPurchased: "",
       supplierName: "",
       vendorId: "",
-      purchaseDate: new Date().toISOString().split("T")[0],
+      purchaseDate: todayIST(),
       cost: "",
       unitCost: "",
       applyGST: false,

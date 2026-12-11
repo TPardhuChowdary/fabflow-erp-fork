@@ -17,6 +17,13 @@ import {
 import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useAuth } from "../AuthContext";
+import {
+  invoiceMetrics,
+  invoiceTotals,
+  isTaxInvoice,
+  projectFinancials,
+} from "../lib/invoiceFinancials";
+import { touchesProject } from "../lib/projectCommercial";
 import { getCustomerVisibleName } from "../lib/utils";
 import { hasPermission } from "../permissions";
 import { useStore } from "../store";
@@ -337,7 +344,8 @@ export function ExportEngine({ context, onBack }: Props) {
           dc.projectId === ctxId ||
           (dc.projectEntries || []).some((pe) => pe.projectId === ctxId),
       );
-      const projectInvoices = invoices.filter((i) => i.projectId === ctxId);
+      // Header or line project — the same invoices the project page shows.
+      const projectInvoices = invoices.filter((i) => touchesProject(i, ctxId));
       const projectPayments = payments.filter((p) =>
         projectInvoices.some((i) => i.id === p.invoiceId),
       );
@@ -482,7 +490,7 @@ export function ExportEngine({ context, onBack }: Props) {
         <td>${q.qtNo}</td>
         <td>${fmtDate(q.quotationDate || q.createdAt)}</td>
         <td>${q.validUntil || "—"}</td>
-        <td>${q.lineItems?.length || 0} items</td>
+        <td>${q.lineItems?.length || 0} item${q.lineItems?.length === 1 ? "" : "s"}</td>
         <td>${fmtCurrency(q.totalAmount)}</td>
         <td><span class="badge ${q.status === "Accepted" ? "badge-green" : q.status === "Draft" ? "badge-blue" : "badge-orange"}">${q.status}</span></td>
       </tr>`,
@@ -555,30 +563,40 @@ export function ExportEngine({ context, onBack }: Props) {
       </div>`;
   }
 
+  // The five invoice metrics for whatever this export is about — all maths
+  // lives in lib/invoiceFinancials.ts, so this matches every other screen:
+  // a project gets its share of each tax invoice (by line value), a customer
+  // gets its whole tax invoices. Proforma is never counted.
+  function exportMoney(data: ReturnType<typeof gatherData>) {
+    const invs = (data as any).invoices || [];
+    const project = (data as any).project;
+    return project
+      ? projectFinancials(invs, project.id).totals
+      : invoiceTotals(invs);
+  }
+
   function buildInvoicesSection(data: ReturnType<typeof gatherData>): string {
     const invs = (data as any).invoices || [];
+    const money = exportMoney(data);
+    const isProject = !!(data as any).project;
+    const hasProforma = invs.some((i: any) => !isTaxInvoice(i));
     const rows = invs
-      .map(
-        (inv: any) => `
+      .map((inv: any) => {
+        const m = invoiceMetrics(inv);
+        return `
       <tr>
-        <td>${inv.invNo}</td>
+        <td>${inv.invNo}${isTaxInvoice(inv) ? "" : " (Proforma)"}</td>
         <td>${fmtDate(inv.invoiceDate)}</td>
         <td>${fmtDate(inv.dueDate)}</td>
-        <td>${fmtCurrency(inv.totalAmount)}</td>
-        <td>${fmtCurrency(inv.paidAmount)}</td>
-        <td>${fmtCurrency(inv.totalAmount - (inv.paidAmount || 0))}</td>
+        <td>${fmtCurrency(m.taxable)}</td>
+        <td>${fmtCurrency(m.gst)}</td>
+        <td>${fmtCurrency(m.gross)}</td>
+        <td>${fmtCurrency(m.paid)}</td>
+        <td>${fmtCurrency(m.outstanding)}</td>
         <td><span class="badge ${inv.status === "Paid" ? "badge-green" : inv.status === "PartiallyPaid" ? "badge-orange" : "badge-red"}">${inv.status}</span></td>
-      </tr>`,
-      )
+      </tr>`;
+      })
       .join("");
-    const totalAmt = invs.reduce(
-      (s: number, i: any) => s + (i.totalAmount || 0),
-      0,
-    );
-    const totalPaid = invs.reduce(
-      (s: number, i: any) => s + (i.paidAmount || 0),
-      0,
-    );
     return `
       <div class="section">
         <div class="section-header"><h2>Tax Invoices</h2></div>
@@ -586,10 +604,12 @@ export function ExportEngine({ context, onBack }: Props) {
           invs.length === 0
             ? '<p class="no-data">No invoices found.</p>'
             : `
-          <table><thead><tr><th>Invoice No.</th><th>Invoice Date</th><th>Due Date</th><th>Total</th><th>Paid</th><th>Balance</th><th>Status</th></tr></thead>
+          <table><thead><tr><th>Invoice No.</th><th>Invoice Date</th><th>Due Date</th><th>Taxable (excl. GST)</th><th>GST</th><th>Total (incl. GST)</th><th>Paid</th><th>Balance</th><th>Status</th></tr></thead>
           <tbody>${rows}
-            <tr class="total-row"><td colspan="3">TOTAL</td><td>${fmtCurrency(totalAmt)}</td><td>${fmtCurrency(totalPaid)}</td><td>${fmtCurrency(totalAmt - totalPaid)}</td><td></td></tr>
+            <tr class="total-row"><td colspan="3">${isProject ? "TOTAL (this project's share)" : "TOTAL"}</td><td>${fmtCurrency(money.taxable)}</td><td>${fmtCurrency(money.gst)}</td><td>${fmtCurrency(money.gross)}</td><td>${fmtCurrency(money.paid)}</td><td>${fmtCurrency(money.outstanding)}</td><td></td></tr>
           </tbody></table>
+          ${isProject ? '<p class="no-data">Each invoice is listed in full; an invoice shared between projects counts here only for this project\'s share, split by line value.</p>' : ""}
+          ${hasProforma ? '<p class="no-data">Proforma invoices are listed for reference and are not included in the totals.</p>' : ""}
         `
         }
       </div>`;
@@ -854,16 +874,7 @@ export function ExportEngine({ context, onBack }: Props) {
 
   function buildProfitSection(data: ReturnType<typeof gatherData>): string {
     const ic = (data as any).internalCosting;
-    const invs = (data as any).invoices || [];
-    const pmts = (data as any).payments || [];
-    const totalInvoiced = invs.reduce(
-      (s: number, i: any) => s + (i.totalAmount || 0),
-      0,
-    );
-    const totalReceived = pmts.reduce(
-      (s: number, p: any) => s + (p.amount || 0),
-      0,
-    );
+    const money = exportMoney(data);
     const totalCost = ic
       ? [
           ic.rawMaterialCost,
@@ -892,17 +903,20 @@ export function ExportEngine({ context, onBack }: Props) {
           0,
         )
       : 0;
-    const profit = totalInvoiced - totalCost;
+    // Profit is measured on revenue EXCLUDING GST; GST is not earned.
+    const profit = money.taxable - totalCost;
     const margin =
-      totalInvoiced > 0 ? ((profit / totalInvoiced) * 100).toFixed(1) : "0";
+      money.taxable > 0 ? ((profit / money.taxable) * 100).toFixed(1) : "0";
     return `
       <div class="section">
         <div class="section-header"><h2>Profit & Costing Summary</h2></div>
         <table>
           <tbody>
-            <tr><td>Total Invoiced</td><td>${fmtCurrency(totalInvoiced)}</td></tr>
-            <tr><td>Total Received</td><td>${fmtCurrency(totalReceived)}</td></tr>
-            <tr><td>Outstanding</td><td>${fmtCurrency(totalInvoiced - totalReceived)}</td></tr>
+            <tr><td>Revenue (excl. GST)</td><td>${fmtCurrency(money.taxable)}</td></tr>
+            <tr><td>GST</td><td>${fmtCurrency(money.gst)}</td></tr>
+            <tr><td>Total Invoiced (incl. GST)</td><td>${fmtCurrency(money.gross)}</td></tr>
+            <tr><td>Total Received</td><td>${fmtCurrency(money.paid)}</td></tr>
+            <tr><td>Outstanding (incl. GST)</td><td>${fmtCurrency(money.outstanding)}</td></tr>
             <tr><td>Total Cost</td><td>${fmtCurrency(totalCost)}</td></tr>
             <tr class="total-row"><td>Gross Profit</td><td>${fmtCurrency(profit)}</td></tr>
             <tr class="total-row"><td>Margin %</td><td>${margin}%</td></tr>

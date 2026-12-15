@@ -235,9 +235,9 @@ export function ExportEngine({ context, onBack }: Props) {
   const { currentUser } = useAuth();
   const store = useStore();
 
-  const [selectedSections, setSelectedSections] = useState<
-    Set<ExportSectionId>
-  >(new Set(DEFAULT_SECTIONS));
+  const [pickedSections, setSelectedSections] = useState<Set<ExportSectionId>>(
+    new Set(DEFAULT_SECTIONS),
+  );
   const [generating, setGenerating] = useState(false);
   const printFrameRef = useRef<HTMLIFrameElement>(null);
 
@@ -259,6 +259,14 @@ export function ExportEngine({ context, onBack }: Props) {
       }),
     [ctxType, currentUser],
   );
+
+  // What is really selected: the picks limited to what this view offers (the
+  // defaults include sections a customer view or a role does not have). The count,
+  // the buttons and the generated report all read this, never the raw picks.
+  const selectedSections = useMemo(() => {
+    const offered = new Set(availableSections.map((s) => s.id));
+    return new Set([...pickedSections].filter((id) => offered.has(id)));
+  }, [pickedSections, availableSections]);
 
   const groupedSections = useMemo(() => {
     const groups: Record<string, SectionDef[]> = {};
@@ -1248,8 +1256,8 @@ export function ExportEngine({ context, onBack }: Props) {
                     >
                       <Checkbox
                         checked={checked}
-                        className="mt-0.5 shrink-0"
-                        onCheckedChange={() => toggleSection(section.id)}
+                        tabIndex={-1}
+                        className="pointer-events-none mt-0.5 shrink-0"
                       />
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">

@@ -13,6 +13,7 @@ import { useAuth } from "../AuthContext";
 import { AttentionLayer } from "../components/AttentionLayer";
 import { StatusBadge } from "../components/StatusBadge";
 import { getRoleOrderedKpis } from "../components/roleLayer";
+import { invoiceMetrics, isTaxInvoice } from "../lib/invoiceFinancials";
 import { useStore } from "../store";
 import type { Page } from "../types";
 
@@ -28,8 +29,11 @@ export function Dashboard({ onNavigate }: Props) {
   const activeQuotations = (quotations || []).filter(
     (q) => q.status === "Draft" || q.status === "Sent",
   ).length;
+  // Pending = a tax invoice that still has an amount outstanding. The stored
+  // status can be stale (e.g. "PartiallyPaid" with nothing received), so the
+  // money decides, the same way every receivable figure in the app does.
   const pendingInvoices = invoices.filter(
-    (i) => i.status === "Unpaid" && (i.invoiceType ?? "tax") !== "proforma",
+    (i) => isTaxInvoice(i) && invoiceMetrics(i).outstanding > 0,
   ).length;
   const totalPaid = payments.reduce((s, p) => s + p.amount, 0);
 

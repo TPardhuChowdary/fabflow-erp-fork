@@ -50,9 +50,9 @@
 // plain error (a user explicitly typed a specific number in Invoices.tsx's
 // editable Invoice Number field - same user-editable-number wrinkle dc_no
 // had, so silently substituting a different one would be wrong there too).
-// Only the invoice-row insert is retried; the line-items insert loop
-// (and its existing best-effort orphan cleanup) runs unchanged once a
-// candidate succeeds.
+// Each attempt is the single transactional create_invoice() RPC (invoice,
+// lines, PO references, quotation lineage, optional number allocation), so a
+// failed attempt leaves nothing behind.
 
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabaseClient";
 import type {
@@ -139,9 +139,9 @@ export function computeNextInvNumber(existingInvNumbers: string[]): string {
   return `INV-${year}-${String(next).padStart(3, "0")}`;
 }
 
-function toInvoiceItemFields(item: InvLineItem, invoiceId: string) {
+function toInvoiceItemFields(item: InvLineItem, invoiceId?: string) {
   return {
-    invoice_id: invoiceId,
+    ...(invoiceId ? { invoice_id: invoiceId } : {}),
     description: item.desc,
     hsn: item.hsn,
     quantity: item.qty,
@@ -154,9 +154,9 @@ function toInvoiceItemFields(item: InvLineItem, invoiceId: string) {
 }
 
 // Invoice multi-PO feature (see chat) — Phase 48.
-function toInvoicePOFields(po: InvoicePurchaseOrder, invoiceId: string) {
+function toInvoicePOFields(po: InvoicePurchaseOrder, invoiceId?: string) {
   return {
-    invoice_id: invoiceId,
+    ...(invoiceId ? { invoice_id: invoiceId } : {}),
     quotation_purchase_order_id: po.quotationPurchaseOrderId || null,
     po_number: po.poNumber,
     po_date: po.poDate || null,
@@ -300,27 +300,50 @@ function isInvNumberConflict(error: { code?: string; message?: string }) {
 
 const MAX_INV_NUMBER_ATTEMPTS = 3;
 
+/**
+ * Creates an invoice with its lines, PO references and (optionally) quotation
+ * lineage in ONE database transaction (create_invoice). A rejected save - PO or
+ * quotation over-billing, a failed insert - rolls everything back, including the
+ * number allocation, so nothing is left behind and no number is consumed.
+ */
 export async function createInvoiceRemote(
   inv: InvoiceWritable,
-  options?: { autoRenumberOnConflict?: boolean },
+  options?: {
+    /** Retry with a fresh MAX+1 number when a supplied number collides. Default:
+     * true unless the server allocates the number. */
+    autoRenumberOnConflict?: boolean;
+    /** Let the server allocate the number inside the same transaction (the
+     * normal "auto number" save). Otherwise inv.invNo is used as given. */
+    allocateNumber?: boolean;
+    /** The invoice bills `quantity` of this quotation (draft-first quotation
+     * conversion); the database validates it against what is left, under a lock. */
+    quotationLink?: { quotationId: string; quantity: number };
+  },
 ): Promise<WriteResult<Invoice>> {
   const gate = await requireSession();
   if (!gate.ok) return gate.result;
   const { client } = gate;
-  const autoRenumberOnConflict = options?.autoRenumberOnConflict ?? true;
+  const allocateNumber = options?.allocateNumber ?? false;
+  const autoRenumberOnConflict =
+    options?.autoRenumberOnConflict ?? !allocateNumber;
 
   let candidate = inv;
   let invoiceId: string | null = null;
 
   for (let attempt = 1; attempt <= MAX_INV_NUMBER_ATTEMPTS; attempt++) {
-    const { data, error } = await client
-      .from("invoices")
-      .insert(toInvoiceFields(candidate))
-      .select("id")
-      .single();
+    const { data, error } = await client.rpc("create_invoice", {
+      p_invoice: toInvoiceFields(candidate),
+      p_items: candidate.lineItems.map((i) => toInvoiceItemFields(i)),
+      p_po_refs: (candidate.purchaseOrders ?? []).map((p) =>
+        toInvoicePOFields(p),
+      ),
+      p_allocate_number: allocateNumber,
+      p_quotation_id: options?.quotationLink?.quotationId ?? null,
+      p_quotation_qty: options?.quotationLink?.quantity ?? null,
+    });
 
     if (!error) {
-      invoiceId = (data as { id: string }).id;
+      invoiceId = data as string;
       break;
     }
 
@@ -337,7 +360,8 @@ export async function createInvoiceRemote(
 
     // Collision on inv_no specifically - re-derive the next number from
     // actual server state (never from stale local state, never by
-    // re-invoking computeNextInvNumber's caller) and retry.
+    // re-invoking computeNextInvNumber's caller) and retry. The failed
+    // attempt rolled back completely, so nothing needs cleaning up.
     const freshNumbers = await fetchExistingInvNumbers(client);
     if (freshNumbers === null) {
       return {
@@ -354,29 +378,6 @@ export async function createInvoiceRemote(
       error:
         "This invoice number was just used by another session. Please try saving again.",
     };
-  }
-
-  for (const item of candidate.lineItems) {
-    const { error: itemError } = await gate.client
-      .from("invoice_items")
-      .insert(toInvoiceItemFields(item, invoiceId));
-    if (itemError) {
-      // Best-effort cleanup - remove the now-orphaned/partial invoice
-      // (CASCADE removes any items already inserted) rather than leaving
-      // a stray empty invoice behind.
-      await gate.client.from("invoices").delete().eq("id", invoiceId);
-      return { status: "error", error: itemError.message };
-    }
-  }
-
-  for (const po of candidate.purchaseOrders ?? []) {
-    const { error: poError } = await gate.client
-      .from("invoice_purchase_orders")
-      .insert(toInvoicePOFields(po, invoiceId));
-    if (poError) {
-      await gate.client.from("invoices").delete().eq("id", invoiceId);
-      return { status: "error", error: poError.message };
-    }
   }
 
   return fetchFullInvoice(gate.client, invoiceId);

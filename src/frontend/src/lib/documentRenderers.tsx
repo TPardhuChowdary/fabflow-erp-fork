@@ -38,39 +38,40 @@ const HIDDEN_STYLE: React.CSSProperties = {
 
 import type React from "react";
 
-/** Highlighted Notes / Special Instructions box shared by every invoice and
- * quotation layout. Renders nothing when there is no note. */
+/** Highlighted "NOTE:-" box shared by every invoice and quotation layout
+ * (preview, print, PDF, monthly export). Compact run-in heading: it shares the
+ * first line with the note text. Renders nothing when there is no note. */
 export function HighlightedNotes({ text }: { text?: string }) {
-  if (!text) return null;
+  if (!text?.trim()) return null;
   return (
     <div
       style={{
         border: "2px solid #b45309",
         background: "#fffbeb",
         borderRadius: "4px",
-        padding: "8px 14px",
+        padding: "6px 14px",
         marginBottom: "14px",
         fontSize: "12px",
         breakInside: "avoid",
         printColorAdjust: "exact",
         WebkitPrintColorAdjust: "exact",
+        whiteSpace: "pre-line",
+        fontWeight: "600",
+        color: "#111",
       }}
     >
-      <div
+      <span
         style={{
           fontWeight: "700",
-          fontSize: "10px",
-          textTransform: "uppercase",
-          letterSpacing: "0.8px",
+          fontSize: "11px",
+          letterSpacing: "0.6px",
           color: "#92400e",
-          marginBottom: "4px",
+          marginRight: "6px",
         }}
       >
-        Notes / Special Instructions
-      </div>
-      <div style={{ whiteSpace: "pre-line", fontWeight: "600", color: "#111" }}>
-        {text}
-      </div>
+        NOTE:-
+      </span>
+      {text}
     </div>
   );
 }

@@ -50,6 +50,7 @@ import {
 } from "./navGroups";
 
 const SIDEBAR_STORAGE_KEY = "fabflow-sidebar-open";
+const WORKSPACES_STORAGE_KEY = "fabflow-workspaces-open";
 
 const WORKSPACE_ICON: Record<WorkspaceRecordType, typeof FolderKanban> = {
   project: FolderKanban,
@@ -149,6 +150,26 @@ export function Layout({
     }
   }, [desktopOpen]);
 
+  // Workspaces section expanded/collapsed — a per-device UI preference, same
+  // pattern as the sidebar above (never business data). Default: expanded.
+  const [workspacesOpen, setWorkspacesOpen] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(WORKSPACES_STORAGE_KEY) !== "false";
+    } catch {
+      return true;
+    }
+  });
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        WORKSPACES_STORAGE_KEY,
+        String(workspacesOpen),
+      );
+    } catch {
+      /* private mode / storage blocked: the preference just isn't remembered */
+    }
+  }, [workspacesOpen]);
+
   // Global ⌘K/Ctrl+K — the persistent, keyboard-reachable-from-anywhere
   // trigger the blueprint's Command Palette spec (§9) requires. Layout is
   // the one component mounted on every authenticated screen, so this is
@@ -175,6 +196,8 @@ export function Layout({
 
   const isItemVisible = (item: NavItem) => {
     if (item.moduleKey === "__always__") return true;
+    if (item.unlessModuleKey && canView(currentUser, item.unlessModuleKey))
+      return false;
     return canView(currentUser, item.moduleKey);
   };
 
@@ -217,64 +240,79 @@ export function Layout({
   // same Command Palette rather than duplicating a second browse-UI.
   const WorkspacesSection = ({ onItemClick }: { onItemClick?: () => void }) => (
     <div className="px-2 pt-2 pb-1" data-ocid="sidebar.workspaces">
-      <div className="flex items-center gap-1.5 px-2 pt-1 pb-1.5 text-[10px] uppercase tracking-widest font-semibold text-[oklch(var(--sidebar-foreground)/0.45)]">
-        <Clock className="w-3 h-3" aria-hidden="true" />
-        Workspaces
-      </div>
-      {recent.length === 0 ? (
-        <p className="px-2 pb-1.5 text-xs text-[oklch(var(--sidebar-foreground)/0.4)] leading-snug">
-          Recently opened projects, customers, vendors, and employees will
-          appear here.
-        </p>
-      ) : (
-        <div className="space-y-0.5 mb-1">
-          {recent.map((entry) => {
-            const Icon = WORKSPACE_ICON[entry.type];
-            const active = activeWorkspaceKey === entry.key;
-            return (
-              <button
-                key={entry.key}
-                type="button"
-                data-ocid="sidebar.workspaces.item"
-                aria-current={active ? "page" : undefined}
-                title={`${entry.label} — ${entry.secondary}`}
-                onClick={() => {
-                  navigateToRecord(entry.type, entry.id);
-                  onItemClick?.();
-                }}
-                className={cn(
-                  "flex items-center gap-2.5 w-full px-2 py-1.5 rounded text-sm transition-colors text-left",
-                  active
-                    ? "bg-[oklch(var(--sidebar-accent))] text-[oklch(var(--sidebar-primary))] font-semibold"
-                    : "text-[oklch(var(--sidebar-foreground)/0.75)] hover:bg-[oklch(var(--sidebar-accent))] hover:text-[oklch(var(--sidebar-foreground))]",
-                )}
-              >
-                <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span className="flex-1 min-w-0">
-                  <span className="block truncate leading-tight">
-                    {entry.label}
-                  </span>
-                  <span className="block truncate text-[11px] text-[oklch(var(--sidebar-foreground)/0.45)] leading-tight">
-                    {entry.secondary}
-                  </span>
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
       <button
         type="button"
-        onClick={() => {
-          openCommandPalette();
-          onItemClick?.();
-        }}
-        data-ocid="sidebar.workspaces.browse"
-        className="flex items-center gap-2.5 w-full px-2 py-1.5 rounded text-xs text-[oklch(var(--sidebar-foreground)/0.5)] hover:bg-[oklch(var(--sidebar-accent))] hover:text-[oklch(var(--sidebar-foreground))] transition-colors"
+        onClick={() => setWorkspacesOpen((v) => !v)}
+        aria-expanded={workspacesOpen}
+        data-ocid="sidebar.workspaces.toggle"
+        className="flex items-center gap-1.5 w-full px-2 pt-1 pb-1.5 text-[10px] uppercase tracking-widest font-semibold text-[oklch(var(--sidebar-foreground)/0.45)] hover:text-[oklch(var(--sidebar-foreground)/0.8)] transition-colors"
       >
-        <Search className="w-3.5 h-3.5 shrink-0" />
-        <span>Open another workspace…</span>
+        <Clock className="w-3 h-3" aria-hidden="true" />
+        <span className="flex-1 text-left">Workspaces</span>
+        {workspacesOpen ? (
+          <ChevronDown className="w-3 h-3" aria-hidden="true" />
+        ) : (
+          <ChevronRight className="w-3 h-3" aria-hidden="true" />
+        )}
       </button>
+      {workspacesOpen && (
+        <>
+          {recent.length === 0 ? (
+            <p className="px-2 pb-1.5 text-xs text-[oklch(var(--sidebar-foreground)/0.4)] leading-snug">
+              Recently opened projects, customers, vendors, and employees will
+              appear here.
+            </p>
+          ) : (
+            <div className="space-y-0.5 mb-1">
+              {recent.map((entry) => {
+                const Icon = WORKSPACE_ICON[entry.type];
+                const active = activeWorkspaceKey === entry.key;
+                return (
+                  <button
+                    key={entry.key}
+                    type="button"
+                    data-ocid="sidebar.workspaces.item"
+                    aria-current={active ? "page" : undefined}
+                    title={`${entry.label} — ${entry.secondary}`}
+                    onClick={() => {
+                      navigateToRecord(entry.type, entry.id);
+                      onItemClick?.();
+                    }}
+                    className={cn(
+                      "flex items-center gap-2.5 w-full px-2 py-1.5 rounded text-sm transition-colors text-left",
+                      active
+                        ? "bg-[oklch(var(--sidebar-accent))] text-[oklch(var(--sidebar-primary))] font-semibold"
+                        : "text-[oklch(var(--sidebar-foreground)/0.75)] hover:bg-[oklch(var(--sidebar-accent))] hover:text-[oklch(var(--sidebar-foreground))]",
+                    )}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="flex-1 min-w-0">
+                      <span className="block truncate leading-tight">
+                        {entry.label}
+                      </span>
+                      <span className="block truncate text-[11px] text-[oklch(var(--sidebar-foreground)/0.45)] leading-tight">
+                        {entry.secondary}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              openCommandPalette();
+              onItemClick?.();
+            }}
+            data-ocid="sidebar.workspaces.browse"
+            className="flex items-center gap-2.5 w-full px-2 py-1.5 rounded text-xs text-[oklch(var(--sidebar-foreground)/0.5)] hover:bg-[oklch(var(--sidebar-accent))] hover:text-[oklch(var(--sidebar-foreground))] transition-colors"
+          >
+            <Search className="w-3.5 h-3.5 shrink-0" />
+            <span>Open another workspace…</span>
+          </button>
+        </>
+      )}
       <div className="mt-1 border-t border-[oklch(var(--sidebar-border))]" />
     </div>
   );

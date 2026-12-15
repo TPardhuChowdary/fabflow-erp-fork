@@ -26,6 +26,11 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  allocateDocumentNumber,
+  renameDocumentNumber,
+  validateManualNumberEdit,
+} from "@/lib/documentNumbering";
+import {
   FolderKanban,
   ImageIcon,
   Pencil,
@@ -40,6 +45,7 @@ import { useAuth } from "../AuthContext";
 import { ConfirmDeleteDialog } from "../components/ConfirmDeleteDialog";
 import { CustomerSelect } from "../components/CustomerSelect";
 import { DeadlineIndicator } from "../components/DeadlineIndicator";
+import { ProjectCategoryFields } from "../components/ProjectCategoryFields";
 import { QuickAddCustomerDialog } from "../components/QuickAddCustomerDialog";
 import { useUpdateProjectDeadline } from "../hooks/useUpdateProjectDeadline";
 import {
@@ -55,11 +61,6 @@ import {
 import { getCustomerVisibleName, getProjectSearchText } from "../lib/utils";
 import { canCreate, canDelete, canEdit, canView } from "../permissions";
 import { useStore } from "../store";
-import {
-  allocateDocumentNumber,
-  renameDocumentNumber,
-  validateManualNumberEdit,
-} from "@/lib/documentNumbering";
 import type { Project } from "../types";
 
 // Phase 57 (Group 2, Master Monster Prompt) — work type classification.
@@ -164,6 +165,8 @@ export function Projects({ onViewProject }: Props) {
     workDescription: "",
     totalQty: "",
     workType: "full_manufacturing" as NonNullable<Project["workType"]>,
+    workCategory: undefined as string | undefined,
+    defaultHsn: "",
   });
 
   const [editDialogOpen, setEditDialogOpen] = useState(false);
@@ -283,6 +286,8 @@ export function Projects({ onViewProject }: Props) {
         workDescription: form.workDescription.trim(),
         totalQty: form.totalQty ? Number(form.totalQty) : undefined,
         workType: form.workType,
+        workCategory: form.workCategory,
+        defaultHsn: form.defaultHsn,
         productionVersion: "v2",
       });
       if (result.status === "unauthenticated") {
@@ -310,6 +315,8 @@ export function Projects({ onViewProject }: Props) {
         workDescription: "",
         totalQty: "",
         workType: "full_manufacturing",
+        workCategory: undefined,
+        defaultHsn: "",
       });
     } finally {
       setIsSaving(false);
@@ -407,7 +414,10 @@ export function Projects({ onViewProject }: Props) {
               "Project saved, but the number could not be changed.",
           );
         } else {
-          updateProject({ ...updatedProject, projectNo: editForm.projectNo.trim() });
+          updateProject({
+            ...updatedProject,
+            projectNo: editForm.projectNo.trim(),
+          });
         }
       }
       setEditDialogOpen(false);
@@ -603,6 +613,11 @@ export function Projects({ onViewProject }: Props) {
                           </span>
                         )}
                     </div>
+                    {p.workCategory && (
+                      <p className="text-[11px] leading-tight text-muted-foreground truncate">
+                        {p.workCategory}
+                      </p>
+                    )}
                   </div>
                   {/* Real focusable control, same reasoning as the desktop
                       table's primary cell above — keyboard/screen-reader
@@ -785,6 +800,11 @@ export function Projects({ onViewProject }: Props) {
                             </span>
                           )}
                       </div>
+                      {p.workCategory && (
+                        <div className="text-[11px] leading-tight font-normal text-muted-foreground">
+                          {p.workCategory}
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell className="text-xs text-muted-foreground max-w-[220px] truncate">
                       {p.workDescription || "—"}
@@ -921,6 +941,12 @@ export function Projects({ onViewProject }: Props) {
                   </SelectContent>
                 </Select>
               </div>
+              <ProjectCategoryFields
+                idPrefix="projects.new"
+                workCategory={form.workCategory}
+                defaultHsn={form.defaultHsn}
+                onChange={(patch) => setForm((f) => ({ ...f, ...patch }))}
+              />
               <div className="space-y-1.5">
                 <Label htmlFor="proj-desc">Work Description</Label>
                 <Textarea
@@ -1075,6 +1101,15 @@ export function Projects({ onViewProject }: Props) {
                     </SelectContent>
                   </Select>
                 </div>
+                <ProjectCategoryFields
+                  key={editForm.id}
+                  idPrefix="projects.edit"
+                  workCategory={editForm.workCategory}
+                  defaultHsn={editForm.defaultHsn}
+                  onChange={(patch) =>
+                    setEditForm((f) => (f ? { ...f, ...patch } : f))
+                  }
+                />
                 <div className="space-y-1.5">
                   <Label htmlFor="edit-proj-desc">Work Description</Label>
                   <Textarea

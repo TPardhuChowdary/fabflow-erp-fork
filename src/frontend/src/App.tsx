@@ -116,6 +116,8 @@ function AppInner() {
   const [moduleNavContext, setModuleNavContext] = useState<{
     tab?: string;
     highlightId?: string;
+    /** Quotations "Create Invoice": the Invoices page opens a draft from it. */
+    draftFromQuotationId?: string;
   } | null>(null);
   // Workspaces feature (see chat) — pushRecent is called from the one
   // navigateToRecord chokepoint below. The visible sidebar Workspaces
@@ -405,6 +407,9 @@ function AppInner() {
               navigateToRecord("inventoryUsage", id)
             }
             onViewPurchaseOrder={(id) => navigateToRecord("purchaseOrder", id)}
+            onViewDeliveryChallan={(id) =>
+              navigateToRecord("deliveryChallan", id)
+            }
           />
         );
       case "employees":
@@ -455,6 +460,10 @@ function AppInner() {
               navigateToRecord("deliveryChallan", id)
             }
             onViewInvoice={(id) => navigateToRecord("invoice", id)}
+            onCreateInvoiceDraft={(id) => {
+              setModuleNavContext({ draftFromQuotationId: id });
+              setPage("invoices");
+            }}
           />
         );
       case "purchase-orders":
@@ -509,6 +518,11 @@ function AppInner() {
             highlightInvoiceId={
               page === "invoices" ? moduleNavContext?.highlightId : undefined
             }
+            draftFromQuotationId={
+              page === "invoices"
+                ? moduleNavContext?.draftFromQuotationId
+                : undefined
+            }
             onViewProject={(id) => navigateToRecord("project", id)}
             onViewCustomer={(id) => navigateToRecord("customer", id)}
             onViewQuotation={(id) => navigateToRecord("quotation", id)}
@@ -518,7 +532,14 @@ function AppInner() {
           />
         );
       case "monthly-invoice-export":
-        return <MonthlyInvoiceExport />;
+        // Moved into Ledger as a tab; this id stays valid for old links,
+        // the command palette and the agent. Users who can view invoices but
+        // not the Ledger keep the standalone page, so nobody loses access.
+        return canView(currentUser, "ledger") ? (
+          <Ledger initialView="monthly" />
+        ) : (
+          <MonthlyInvoiceExport />
+        );
       case "eway-bills":
         return (
           <EwayBills

@@ -34,10 +34,10 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { todayIST } from "@/lib/businessDate";
+import { resolveHsn } from "@/lib/defaultHsn";
 import {
   convertDcToInvoiceRemote,
   convertQuotationToDcRemote,
-  convertQuotationToInvoiceRemote,
   getDcRemainingRemote,
   getQuotationRemainingRemote,
 } from "@/lib/documentConversionApi";
@@ -45,6 +45,7 @@ import type { ConversionErrorCategory } from "@/lib/documentConversionApi";
 import type { DeliveryChallan, InvLineItem, Invoice, Quotation } from "@/types";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { useStore } from "../store";
 
 const CATEGORY_MESSAGE: Record<ConversionErrorCategory, string> = {
   permission_denied: "You don't have permission to do this.",
@@ -112,6 +113,7 @@ function LineItemsEditor({
     items: Pick<InvLineItem, "desc" | "hsn" | "qty" | "rate">[],
   ) => void;
 }) {
+  const { settings } = useStore();
   const update = (i: number, patch: Partial<InvLineItem>) => {
     onChange(items.map((it, idx) => (idx === i ? { ...it, ...patch } : it)));
   };
@@ -164,7 +166,10 @@ function LineItemsEditor({
         variant="outline"
         size="sm"
         onClick={() =>
-          onChange([...items, { desc: "", hsn: "", qty: 1, rate: 0 }])
+          onChange([
+            ...items,
+            { desc: "", hsn: resolveHsn(null, settings), qty: 1, rate: 0 },
+          ])
         }
       >
         + Add Row
@@ -301,179 +306,6 @@ export function QuotationToDcDialog({
           </Button>
           <Button onClick={handleSubmit} disabled={submitting || !qtyValid}>
             {submitting ? "Creating…" : "Create Delivery Challan"}
-          </Button>
-        </div>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-// ── Quotation → direct Invoice ─────────────────────────────────────────
-export function QuotationToInvoiceDialog({
-  quotation,
-  open,
-  onClose,
-  onCreated,
-}: {
-  quotation: Quotation | null;
-  open: boolean;
-  onClose: () => void;
-  onCreated: (invoice: Invoice) => void;
-}) {
-  const [loadingRemaining, setLoadingRemaining] = useState(false);
-  const [remaining, setRemaining] = useState<{
-    total: number;
-    consumed: number;
-    remaining: number;
-  } | null>(null);
-  const [quantity, setQuantity] = useState("");
-  const [lineItems, setLineItems] = useState<
-    Pick<InvLineItem, "desc" | "hsn" | "qty" | "rate">[]
-  >([{ desc: "", hsn: "", qty: 1, rate: 0 }]);
-  const [paymentTerms, setPaymentTerms] = useState("30 days");
-  const [invoiceType, setInvoiceType] = useState<"tax" | "proforma">("tax");
-  const [termsAndConditions, setTermsAndConditions] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-
-  useEffect(() => {
-    if (!open || !quotation) return;
-    setQuantity("");
-    setTermsAndConditions("");
-    setRemaining(null);
-    // Same "starting point, not a mandatory copy" behavior as the
-    // existing Quotation→Invoice auto-fill in Invoices.tsx — seeded once
-    // from the quotation's own line items, freely editable afterward.
-    setLineItems(
-      (quotation.lineItems || []).length > 0
-        ? quotation.lineItems.map((li) => ({
-            desc: li.desc,
-            hsn: li.hsn || "",
-            qty: li.qty,
-            rate: li.unitPrice,
-          }))
-        : [{ desc: "", hsn: "", qty: 1, rate: 0 }],
-    );
-    setLoadingRemaining(true);
-    getQuotationRemainingRemote(quotation.id).then((res) => {
-      setLoadingRemaining(false);
-      if (res.status === "success" && res.data) setRemaining(res.data);
-      else toast.error(friendlyError(res.error, res.errorCategory));
-    });
-  }, [open, quotation]);
-
-  if (!quotation) return null;
-
-  const qty = Number(quantity);
-  const qtyValid = quantity !== "" && qty > 0;
-  const itemsValid = lineItems.every((li) => li.desc.trim() && li.qty > 0);
-
-  const handleSubmit = async () => {
-    if (!qtyValid) {
-      toast.error("Enter a valid, positive quantity.");
-      return;
-    }
-    if (!itemsValid) {
-      toast.error(
-        "Every line item needs a description and a positive quantity.",
-      );
-      return;
-    }
-    setSubmitting(true);
-    const res = await convertQuotationToInvoiceRemote({
-      quotationId: quotation.id,
-      invoiceDate: todayIST(), // else the database stamps its own UTC date
-      quantity: qty,
-      lineItems,
-      cgstRate: quotation.cgstRate,
-      sgstRate: quotation.sgstRate,
-      igstRate: quotation.igstRate,
-      paymentTerms,
-      invoiceType,
-      termsAndConditions: termsAndConditions || undefined,
-    });
-    setSubmitting(false);
-    if (res.status !== "success" || !res.data) {
-      toast.error(friendlyError(res.error, res.errorCategory));
-      return;
-    }
-    toast.success(`Invoice ${res.data.invNo} created`);
-    onCreated(res.data);
-    onClose();
-  };
-
-  return (
-    <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="max-w-lg">
-        <DialogHeader>
-          <DialogTitle>Create Invoice from {quotation.qtNo}</DialogTitle>
-        </DialogHeader>
-        <div className="space-y-3 max-h-[70vh] overflow-y-auto pr-1">
-          <RemainingSummary
-            loading={loadingRemaining}
-            total={remaining?.total ?? null}
-            consumed={remaining?.consumed ?? null}
-            remaining={remaining?.remaining ?? null}
-          />
-          <div>
-            <Label>Quantity Being Invoiced</Label>
-            <Input
-              type="number"
-              min={0}
-              max={remaining?.remaining}
-              value={quantity}
-              onChange={(e) => setQuantity(e.target.value)}
-            />
-            {remaining !== null && qtyValid && qty > remaining.remaining && (
-              <p className="text-xs text-destructive mt-1">
-                Exceeds remaining quantity ({remaining.remaining}). The server
-                will reject this — reduce the quantity.
-              </p>
-            )}
-          </div>
-          <LineItemsEditor items={lineItems} onChange={setLineItems} />
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <Label>Payment Terms</Label>
-              <Input
-                value={paymentTerms}
-                onChange={(e) => setPaymentTerms(e.target.value)}
-              />
-            </div>
-            <div>
-              <Label>Invoice Type</Label>
-              <Select
-                value={invoiceType}
-                onValueChange={(v) => setInvoiceType(v as "tax" | "proforma")}
-              >
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="tax">Tax Invoice</SelectItem>
-                  <SelectItem value="proforma">Proforma Invoice</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          <div>
-            <Label>Terms & Conditions</Label>
-            <Textarea
-              rows={2}
-              placeholder="Leave blank to use the company default"
-              value={termsAndConditions}
-              onChange={(e) => setTermsAndConditions(e.target.value)}
-            />
-          </div>
-        </div>
-        <div className="flex justify-end gap-2 mt-4">
-          <Button variant="outline" onClick={onClose} disabled={submitting}>
-            Cancel
-          </Button>
-          <Button
-            onClick={handleSubmit}
-            disabled={submitting || !qtyValid || !itemsValid}
-          >
-            {submitting ? "Creating…" : "Create Invoice"}
           </Button>
         </div>
       </DialogContent>

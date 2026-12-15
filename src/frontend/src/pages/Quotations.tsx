@@ -54,10 +54,7 @@ import { createRoot } from "react-dom/client";
 import { toast } from "sonner";
 import { useAuth } from "../AuthContext";
 import { ConfirmDeleteDialog } from "../components/ConfirmDeleteDialog";
-import {
-  QuotationToDcDialog,
-  QuotationToInvoiceDialog,
-} from "../components/ConversionDialogs";
+import { QuotationToDcDialog } from "../components/ConversionDialogs";
 import { CustomerSelect } from "../components/CustomerSelect";
 import { ProjectMultiSelect } from "../components/ProjectMultiSelect";
 import { QuotationPrintView } from "../components/QuotationPrintView";
@@ -68,6 +65,7 @@ import { StatusBadge } from "../components/StatusBadge";
 import { TermsPicker } from "../components/TermsPicker";
 import { RowActions } from "../components/ui/row-actions";
 import { useTermsLibrary } from "../hooks/useTermsLibrary";
+import { resolveHsn } from "../lib/defaultHsn";
 import {
   type RelatedDocument,
   getQuotationRelatedDocumentsRemote,
@@ -120,9 +118,9 @@ import type {
   QuotationStatus,
 } from "../types";
 
-const newItem = (): LineItem => ({
+const newItem = (hsn = ""): LineItem => ({
   desc: "",
-  hsn: "",
+  hsn,
   qty: 1,
   unitPrice: 0,
   amount: 0,
@@ -136,9 +134,9 @@ const todayStr = () => todayIST();
 // lib/taxCalc.ts instead of being defined here only.
 const computeQuotationTax = computeGstIgstTax;
 
-const emptyForm = (defaultTerms = "") => ({
+const emptyForm = (defaultTerms = "", hsn = "") => ({
   customerId: "",
-  lineItems: [newItem()],
+  lineItems: [newItem(hsn)],
   applyGST: false,
   applyIGST: false,
   validUntil: "",
@@ -162,6 +160,10 @@ interface QuotationsProps {
    * detail dialog below — omitted, rows render as non-clickable info. */
   onViewDeliveryChallan?: (dcId: string) => void;
   onViewInvoice?: (invoiceId: string) => void;
+  /** "Create Invoice": open a new, UNSAVED invoice draft pre-filled from this
+   * quotation (App.tsx routes to the Invoices form) — nothing is created, and
+   * no number used, until that draft is saved. */
+  onCreateInvoiceDraft?: (quotationId: string) => void;
 }
 
 export function Quotations({
@@ -169,6 +171,7 @@ export function Quotations({
   onViewProject,
   onViewDeliveryChallan,
   onViewInvoice,
+  onCreateInvoiceDraft,
 }: QuotationsProps = {}) {
   const {
     quotations,
@@ -186,7 +189,6 @@ export function Quotations({
     addProjectPO,
     addMasterPO,
     addDeliveryChallan,
-    addInvoice,
     settings,
   } = useStore();
   const { currentUser } = useAuth();
@@ -207,7 +209,11 @@ export function Quotations({
   // additional checks needed here are the target document's own create
   // permission.
   const pConvertToDc = canCreate(currentUser, "delivery_challans");
-  const pConvertToInvoice = canCreate(currentUser, "invoices");
+  // The draft opens on the Invoices form, so the user also needs to see it.
+  const pConvertToInvoice =
+    canCreate(currentUser, "invoices") &&
+    canView(currentUser, "invoices") &&
+    !!onCreateInvoiceDraft;
 
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState(emptyForm());
@@ -301,8 +307,6 @@ export function Quotations({
   const [convertToDcTarget, setConvertToDcTarget] = useState<Quotation | null>(
     null,
   );
-  const [convertToInvoiceTarget, setConvertToInvoiceTarget] =
-    useState<Quotation | null>(null);
 
   useEffect(() => {
     if (!highlightQuotationId) return;
@@ -1197,7 +1201,7 @@ export function Quotations({
                 {
                   label: "Create Invoice",
                   icon: Receipt,
-                  onClick: () => setConvertToInvoiceTarget(q),
+                  onClick: () => onCreateInvoiceDraft?.(q.id),
                   "data-ocid": `quotations.convert_to_invoice.button.${i + 1}`,
                 },
               ]
@@ -1272,7 +1276,7 @@ export function Quotations({
             size="sm"
             onClick={() => {
               const defaultTerms = settings.quotationTerms || "";
-              setForm(emptyForm(defaultTerms));
+              setForm(emptyForm(defaultTerms, resolveHsn(null, settings)));
               setEditMode(false);
               setEditingId(null);
               setRevisionMode(false);
@@ -1650,7 +1654,7 @@ export function Quotations({
                           );
                           if (toAdd.length === 0) return;
                           const newLines: LineItem[] = toAdd.map((proj) => ({
-                            ...newItem(),
+                            ...newItem(resolveHsn(proj, settings)),
                             desc: getCustomerVisibleName(proj),
                             projectId: proj.id,
                           }));
@@ -1668,7 +1672,10 @@ export function Quotations({
                         onClick={() =>
                           setForm((p) => ({
                             ...p,
-                            lineItems: [...(p.lineItems || []), newItem()],
+                            lineItems: [
+                              ...(p.lineItems || []),
+                              newItem(resolveHsn(null, settings)),
+                            ],
                           }))
                         }
                         data-ocid="quotations.form.add_item.button"
@@ -1883,9 +1890,9 @@ export function Quotations({
                 </div>
               </div>
 
-              {/* Highlighted Notes / Special Instructions — separate from T&C */}
+              {/* Highlighted NOTE:- — separate from T&C */}
               <div className="mt-3">
-                <Label className="text-xs">Notes / Special Instructions</Label>
+                <Label className="text-xs">Note</Label>
                 <textarea
                   data-ocid="quotations.form.notes.textarea"
                   className="mt-1 w-full text-sm border rounded p-2 min-h-[60px] resize-none bg-background"
@@ -2051,7 +2058,7 @@ export function Quotations({
                     ) && (
                       <div className="col-span-2 rounded border-2 border-amber-600 bg-amber-50 px-3 py-2">
                         <span className="text-xs font-semibold uppercase text-amber-800">
-                          Notes / Special Instructions
+                          NOTE:-
                         </span>
                         <p className="text-sm mt-0.5 whitespace-pre-wrap font-medium text-black">
                           {highlightedNotes(
@@ -2544,12 +2551,6 @@ export function Quotations({
         open={!!convertToDcTarget}
         onClose={() => setConvertToDcTarget(null)}
         onCreated={(dc) => addDeliveryChallan(dc)}
-      />
-      <QuotationToInvoiceDialog
-        quotation={convertToInvoiceTarget}
-        open={!!convertToInvoiceTarget}
-        onClose={() => setConvertToInvoiceTarget(null)}
-        onCreated={(inv) => addInvoice(inv)}
       />
 
       <ConfirmDeleteDialog

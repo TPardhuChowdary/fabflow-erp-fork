@@ -355,6 +355,8 @@ export function Settings() {
     quotationTerms: settings.quotationTerms || "",
     companyPOTerms: settings.companyPOTerms || "",
     termsLibrary: settings.termsLibrary || "",
+    defaultHsn: settings.defaultHsn || "",
+    workCategories: settings.workCategories || "",
   });
 
   // Company Settings fix — companyForm above only snapshots `settings`
@@ -390,6 +392,8 @@ export function Settings() {
       quotationTerms: settings.quotationTerms || "",
       companyPOTerms: settings.companyPOTerms || "",
       termsLibrary: settings.termsLibrary || "",
+      defaultHsn: settings.defaultHsn || "",
+      workCategories: settings.workCategories || "",
     });
   }, [settingsHydrationStatus]);
 
@@ -846,6 +850,46 @@ export function Settings() {
                 }))
               }
               data-ocid="settings.termsLibrary.textarea"
+            />
+          </div>
+          <div>
+            <Label className="text-xs" htmlFor="settings-default-hsn">
+              Default HSN/SAC (pre-filled on new invoice and quotation lines; a
+              project can override it). Leave blank until your tax adviser
+              confirms the code.
+            </Label>
+            <Input
+              id="settings-default-hsn"
+              className="mt-1 text-sm max-w-xs"
+              placeholder="e.g. HSN or SAC code"
+              maxLength={20}
+              value={companyForm.defaultHsn}
+              onChange={(e) =>
+                setCompanyForm((p) => ({ ...p, defaultHsn: e.target.value }))
+              }
+              data-ocid="settings.defaultHsn.input"
+            />
+          </div>
+          <div>
+            <Label className="text-xs" htmlFor="settings-work-categories">
+              Project work categories (one per line — internal, never printed on
+              customer documents; leave blank to use the built-in list)
+            </Label>
+            <Textarea
+              id="settings-work-categories"
+              className="mt-1 text-sm"
+              rows={4}
+              placeholder={
+                "Complete Manufacturing\nJob Work\nJob Work + Powder Coating"
+              }
+              value={companyForm.workCategories}
+              onChange={(e) =>
+                setCompanyForm((p) => ({
+                  ...p,
+                  workCategories: e.target.value,
+                }))
+              }
+              data-ocid="settings.workCategories.textarea"
             />
           </div>
           <div>

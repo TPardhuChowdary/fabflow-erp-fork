@@ -98,8 +98,15 @@ export function ProjectSelect({
                   <span className="font-mono text-muted-foreground mr-2 shrink-0">
                     {p.projectNo}
                   </span>
-                  <span className="flex-1 truncate">
-                    {getCustomerVisibleName(p)}
+                  <span className="flex-1 min-w-0">
+                    <span className="block truncate">
+                      {getCustomerVisibleName(p)}
+                    </span>
+                    {p.workCategory && (
+                      <span className="block truncate text-[10px] text-muted-foreground">
+                        {p.workCategory}
+                      </span>
+                    )}
                   </span>
                   {p.internalOrderCode && (
                     <span className="ml-1.5 font-mono text-[10px] text-info bg-info/10 border border-info/30 px-1.5 py-0.5 rounded shrink-0">

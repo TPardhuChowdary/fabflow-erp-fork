@@ -85,7 +85,11 @@ export function CommandPalette({
           .filter(
             (item) =>
               item.moduleKey === "__always__" ||
-              canView(currentUser, item.moduleKey),
+              (canView(currentUser, item.moduleKey) &&
+                !(
+                  item.unlessModuleKey &&
+                  canView(currentUser, item.unlessModuleKey)
+                )),
           )
           .map((item) => ({ ...item, group: group.label || "General" })),
       ),
@@ -139,7 +143,7 @@ export function CommandPalette({
           {navItems.map((item) => (
             <CommandItem
               key={`${item.group}-${item.page}`}
-              value={`${item.label} ${item.group}`}
+              value={`${item.label} ${item.group} ${item.keywords ?? ""}`}
               onSelect={() => runNavigate(item.page)}
             >
               <item.icon className="text-muted-foreground" />

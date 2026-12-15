@@ -42,8 +42,9 @@ import {
 } from "../lib/ledger";
 import { exportLedgerCsv, exportLedgerExcel } from "../lib/ledgerExport";
 import { getCustomerVisibleName } from "../lib/utils";
-import { hasPermission } from "../permissions";
+import { canView, hasPermission } from "../permissions";
 import { useStore } from "../store";
+import { MonthlyInvoiceExport } from "./MonthlyInvoiceExport";
 
 const fmt = (n: number) => `₹${(Number(n) || 0).toLocaleString("en-IN")}`;
 
@@ -64,7 +65,7 @@ const DATE_PRESETS: { value: DateRangePreset; label: string }[] = [
 
 type AccountType = "customer" | "vendor";
 
-export function Ledger() {
+export function Ledger({ initialView }: { initialView?: "monthly" } = {}) {
   const { currentUser } = useAuth();
   const {
     customers,
@@ -80,6 +81,11 @@ export function Ledger() {
   } = useStore();
 
   const [accountType, setAccountType] = useState<AccountType>("customer");
+  // Monthly Invoice Export lives here as a tab (moved from its own sidebar
+  // page). Same access rule as before: only users who can view invoices.
+  const canMonthly = canView(currentUser, "invoices");
+  const [monthly, setMonthly] = useState(initialView === "monthly");
+  const showMonthly = monthly && canMonthly;
   const [customerId, setCustomerId] = useState<string>("");
   const [vendorId, setVendorId] = useState<string>("");
   const [datePreset, setDatePreset] = useState<DateRangePreset>("all");
@@ -245,6 +251,47 @@ export function Ledger() {
     renderOffscreen((docId) => triggerDownload(docId, `${fileBase}.pdf`));
   const handlePrint = () => renderOffscreen((docId) => printDocument(docId));
 
+  const accountTabs = (
+    <Tabs
+      value={showMonthly ? "monthly" : accountType}
+      onValueChange={(v) => {
+        if (v === "monthly") {
+          setMonthly(true);
+          return;
+        }
+        setMonthly(false);
+        setAccountType(v as AccountType);
+        setDocTypeFilter([]);
+        setStatusFilter("");
+        setProjectFilter("");
+      }}
+    >
+      <TabsList className="max-w-full justify-start overflow-x-auto">
+        <TabsTrigger value="customer" data-ocid="ledger.tab.customer">
+          Customer Ledger
+        </TabsTrigger>
+        <TabsTrigger value="vendor" data-ocid="ledger.tab.vendor">
+          Vendor Ledger
+        </TabsTrigger>
+        {canMonthly && (
+          <TabsTrigger value="monthly" data-ocid="ledger.tab.monthly_export">
+            Monthly Invoice Export
+          </TabsTrigger>
+        )}
+      </TabsList>
+    </Tabs>
+  );
+
+  if (showMonthly) {
+    return (
+      <div className="space-y-4" data-ocid="ledger.page">
+        <h1 className="text-xl font-bold">Ledger</h1>
+        {accountTabs}
+        <MonthlyInvoiceExport embedded />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4" data-ocid="ledger.page">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -297,24 +344,7 @@ export function Ledger() {
         )}
       </div>
 
-      <Tabs
-        value={accountType}
-        onValueChange={(v) => {
-          setAccountType(v as AccountType);
-          setDocTypeFilter([]);
-          setStatusFilter("");
-          setProjectFilter("");
-        }}
-      >
-        <TabsList>
-          <TabsTrigger value="customer" data-ocid="ledger.tab.customer">
-            Customer Ledger
-          </TabsTrigger>
-          <TabsTrigger value="vendor" data-ocid="ledger.tab.vendor">
-            Vendor Ledger
-          </TabsTrigger>
-        </TabsList>
-      </Tabs>
+      {accountTabs}
 
       {/* Filters */}
       <div className="rounded-lg border bg-card p-4 space-y-3">

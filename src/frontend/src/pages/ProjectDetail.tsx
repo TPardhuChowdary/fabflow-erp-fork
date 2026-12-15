@@ -68,6 +68,7 @@ import { useAuth } from "../AuthContext";
 import { ConfirmDeleteDialog } from "../components/ConfirmDeleteDialog";
 import { DesignFilePreviewDialog } from "../components/DesignFilePreviewDialog";
 import { ProductionStageInspectionControl } from "../components/ProductionStageInspectionControl";
+import { ProjectDocumentsTab } from "../components/ProjectDocumentsTab";
 import { ProjectItemsTab } from "../components/ProjectItemsTab";
 import { StatusBadge } from "../components/StatusBadge";
 import { VendorSelect } from "../components/VendorSelect";
@@ -197,6 +198,7 @@ interface Props {
   onViewQuotation?: (quotationId: string) => void;
   onViewInventoryUsage?: (usageId: string) => void;
   onViewPurchaseOrder?: (purchaseOrderId: string) => void;
+  onViewDeliveryChallan?: (deliveryChallanId: string) => void;
 }
 
 const fmt = (n: number) => `₹${n.toLocaleString("en-IN")}`;
@@ -617,6 +619,7 @@ export function ProjectDetail({
   onViewQuotation,
   onViewInventoryUsage,
   onViewPurchaseOrder,
+  onViewDeliveryChallan,
 }: Props) {
   const {
     projects,
@@ -2816,6 +2819,14 @@ export function ProjectDetail({
             <SectionChip
               id="timeline"
               label="Timeline"
+              onClick={scrollToSection}
+              active={activeTab}
+            />
+          </SectionChipGroup>
+          <SectionChipGroup label="Documents">
+            <SectionChip
+              id="documents"
+              label="Related Documents"
               onClick={scrollToSection}
               active={activeTab}
             />
@@ -6450,6 +6461,20 @@ export function ProjectDetail({
           {activeTab === "qms" && (
             <section id="section-qms" className="mt-4 scroll-mt-24">
               <ProjectQmsInspectionsTab projectId={projectId} />
+            </section>
+          )}
+
+          {/* Tab — Related Documents (every document tied to this project) */}
+          {activeTab === "documents" && (
+            <section id="section-documents" className="mt-4 scroll-mt-24">
+              <ProjectDocumentsTab
+                projectId={projectId}
+                onViewInvoice={onViewInvoice}
+                onViewQuotation={onViewQuotation}
+                onViewJobCard={onViewJobCard}
+                onViewPurchaseOrder={onViewPurchaseOrder}
+                onViewDeliveryChallan={onViewDeliveryChallan}
+              />
             </section>
           )}
 

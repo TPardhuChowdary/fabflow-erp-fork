@@ -26,13 +26,13 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  allocateDocumentNumber,
   extractNumericSuffix,
   recordManualDocumentNumber,
   renameDocumentNumber,
   validateManualNumberEdit,
 } from "@/lib/documentNumbering";
 import {
+  Copy,
   Download,
   Pencil,
   Plus,
@@ -43,7 +43,7 @@ import {
   X,
 } from "lucide-react";
 import { ShieldOff } from "lucide-react";
-import { useEffect, useReducer, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { toast } from "sonner";
@@ -53,6 +53,8 @@ import { EwayBillIndicator } from "../components/EwayBillIndicator";
 import { InvoicePrintView } from "../components/InvoicePrintView";
 import { StatusBadge } from "../components/StatusBadge";
 import { RowActions } from "../components/ui/row-actions";
+import { resolveHsn } from "../lib/defaultHsn";
+import { getQuotationRemainingRemote } from "../lib/documentConversionApi";
 import { InvoiceDocContent } from "../lib/documentRenderers";
 import {
   openShareModalV2,
@@ -66,6 +68,10 @@ import {
 } from "../lib/invoiceDialog";
 import { invoiceMatchesReference } from "../lib/invoiceReferences";
 import { poLineView, sumByPoItem } from "../lib/poLines";
+import {
+  quotationBilledQty,
+  quotationDraftFields,
+} from "../lib/quotationDraft";
 import { effectiveInvoiceTerms } from "../lib/termsConditions";
 
 import { todayIST } from "@/lib/businessDate";
@@ -105,9 +111,9 @@ import type {
   InvoiceStatus,
 } from "../types";
 
-const newItem = (): InvLineItem => ({
+const newItem = (hsn = ""): InvLineItem => ({
   desc: "",
-  hsn: "",
+  hsn,
   qty: 1,
   rate: 0,
   amount: 0,
@@ -115,11 +121,11 @@ const newItem = (): InvLineItem => ({
 
 const todayStr = () => todayIST();
 
-const emptyForm = () => ({
+const emptyForm = (hsn = "") => ({
   customerId: "",
   projectId: "",
   dcId: "",
-  lineItems: [newItem()],
+  lineItems: [newItem(hsn)],
   cgstRate: 9,
   sgstRate: 9,
   igstRate: 0,
@@ -159,6 +165,9 @@ interface InvoicesProps {
    * omitted, rows render as non-clickable info. */
   onViewQuotation?: (quotationId: string) => void;
   onViewDeliveryChallan?: (dcId: string) => void;
+  /** Set by the Quotations page's "Create Invoice": open a new, unsaved invoice
+   * draft pre-filled from this quotation (instead of creating one outright). */
+  draftFromQuotationId?: string;
 }
 
 export function Invoices({
@@ -167,6 +176,7 @@ export function Invoices({
   onViewCustomer,
   onViewQuotation,
   onViewDeliveryChallan,
+  draftFromQuotationId,
 }: InvoicesProps = {}) {
   function daysBetween(date?: string): number {
     if (!date) return 0;
@@ -219,6 +229,16 @@ export function Invoices({
   );
   const { open, editing: editingInvoice } = dialog;
   const [selectedQuotationId, setSelectedQuotationId] = useState("");
+  // Draft-first quotation billing: how much of the quotation this invoice bills
+  // (null = the total of the line quantities) and what the quotation still has.
+  const [quotationQtyInput, setQuotationQtyInput] = useState<string | null>(
+    null,
+  );
+  const [quotationRemaining, setQuotationRemaining] = useState<{
+    total: number;
+    consumed: number;
+    remaining: number;
+  } | null>(null);
   const [form, setForm] = useState(emptyForm());
   const [search, setSearch] = useState("");
   const [viewInvoice, setViewInvoice] = useState<Invoice | null>(null);
@@ -378,6 +398,93 @@ export function Invoices({
   const igstAmt = Math.round((subtotal * form.igstRate) / 100);
   const total = subtotal + cgstAmt + sgstAmt + igstAmt;
 
+  // Terms & Conditions fix — a new invoice starts from the company's current
+  // default (one-time snapshot, same openNew() pattern CompanyPOs.tsx already
+  // uses for termsAndConditions/companyPOTerms). Never re-read after this; the
+  // invoice owns its own copy from here on. No number is allocated here —
+  // handleSave does that, only on a successful create.
+  const openNewInvoice = () => {
+    setForm({
+      ...emptyForm(resolveHsn(null, settings)),
+      invoiceNumber: previewInvNo(),
+      termsAndConditions: effectiveInvoiceTerms("", settings.companyTerms),
+    });
+    setSelectedQuotationId("");
+    dispatchDialog({ type: "new" });
+  };
+
+  // Seeds the draft from a quotation. Used by the form's picker and by the
+  // Quotations page's "Create Invoice" (which opens this same draft), so both
+  // paths copy the same things and both record the quotation lineage on save.
+  const applyQuotation = (v: string) => {
+    setSelectedQuotationId(v);
+    const qt = (quotations || []).find((q) => q.id === v);
+    if (!qt) return;
+    // Prefer the most recently recorded independent PO; fall back to the
+    // legacy embedded field for quotations that predate per-revision POs.
+    const qtPOs = (quotationPurchaseOrders || [])
+      .filter((po) => po.quotationId === qt.id)
+      .sort((a, b) => b.createdAt - a.createdAt);
+    // Invoice multi-PO feature (see chat) — when a real QuotationPurchaseOrder
+    // record exists, add it as a real-linked PO entry (quotationPurchaseOrderId
+    // set); the legacy quotation.recordedPO fallback has no real backing
+    // record, so it's added as a plain text snapshot instead.
+    const newPO: InvoicePurchaseOrder | null = qtPOs[0]
+      ? {
+          id: crypto.randomUUID(),
+          poNumber: qtPOs[0].poNumber,
+          poDate: qtPOs[0].poDate,
+          quotationPurchaseOrderId: qtPOs[0].id,
+        }
+      : qt.recordedPO
+        ? {
+            id: crypto.randomUUID(),
+            poNumber: qt.recordedPO.poNumber,
+            poDate: qt.recordedPO.poDate,
+          }
+        : null;
+    const newItems =
+      (qt.lineItems || []).length > 0
+        ? (qt.lineItems || []).map((li) => ({
+            desc: li.desc,
+            hsn:
+              li.hsn ||
+              resolveHsn(
+                (projects || []).find((pr) => pr.id === li.projectId),
+                settings,
+              ),
+            qty: li.qty,
+            rate: li.unitPrice || 0,
+            amount: li.qty * (li.unitPrice || 0),
+            projectId: li.projectId,
+          }))
+        : undefined;
+    const seeded = quotationDraftFields(qt);
+    setForm((p) => {
+      const custId = p.customerId || qt.customerId || p.customerId;
+      const cust = (customers || []).find((c) => c.id === custId);
+      return {
+        ...p,
+        purchaseOrders:
+          newPO && !p.purchaseOrders.some((x) => x.poNumber === newPO.poNumber)
+            ? [...p.purchaseOrders, newPO]
+            : p.purchaseOrders,
+        lineItems: newItems ?? p.lineItems,
+        customerId: custId,
+        projectId: p.projectId || seeded.projectId,
+        cgstRate: seeded.cgstRate,
+        sgstRate: seeded.sgstRate,
+        igstRate: seeded.igstRate,
+        notes: p.notes || seeded.notes,
+        deliveryDestination: p.deliveryDestination || cust?.address || "",
+        buyerGstin: cust?.gstin || p.buyerGstin,
+        buyerAddress: cust?.address || p.buyerAddress,
+        buyerStateName: cust?.stateName || p.buyerStateName,
+        buyerStateCode: cust?.stateCode || p.buyerStateCode,
+      };
+    });
+  };
+
   const handleEdit = (inv: Invoice) => {
     setForm({
       customerId: inv.customerId ?? "",
@@ -439,6 +546,62 @@ export function Invoices({
     dispatchDialog({ type: "edit", invoice: inv });
   };
 
+  // Duplicate = an UNSAVED new invoice seeded from `inv`. handleEdit copies
+  // every commercial field (customer, addresses, lines with their project/PO
+  // links, HSN, rates, taxes, terms, notes); the overrides below reset the
+  // identity. dispatch "new" leaves no editing target, so Save can only create
+  // — it can never overwrite the source — and the number is allocated by
+  // handleSave on success, so cancelling consumes none. Payment, status, E-Way
+  // Bill and attachments are not form fields, so they never carry over; the
+  // quotation lineage is deliberately not copied (it would bypass the
+  // billed-quantity guard). PO line quantities are re-checked by the form and
+  // by check_po_item_remaining on save, with no "own saved" credit.
+  const openDuplicate = (inv: Invoice) => {
+    handleEdit(inv);
+    setForm((f) => ({
+      ...f,
+      lineItems: f.lineItems.map((li) => ({ ...li })),
+      invoiceNumber: previewInvNo(),
+      invoiceDate: todayStr(),
+      dueDate: "",
+      dcId: "",
+    }));
+    dispatchDialog({ type: "new" });
+    toast.info(
+      `Duplicated from ${inv.invNo}. Review the draft, then save to create the new invoice.`,
+    );
+  };
+
+  // What the selected quotation still has to bill (new invoices only). The
+  // server re-checks on save (create_invoice + the billing trigger); this is for the
+  // strip under the picker and a friendly pre-check before a number is used.
+  useEffect(() => {
+    setQuotationQtyInput(null);
+    setQuotationRemaining(null);
+    if (!open || editingInvoice || !selectedQuotationId) return;
+    let cancelled = false;
+    getQuotationRemainingRemote(selectedQuotationId).then((res) => {
+      if (!cancelled && res.status === "success" && res.data)
+        setQuotationRemaining(res.data);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, editingInvoice, selectedQuotationId]);
+
+  // The Quotations page's "Create Invoice" lands here with a quotation id: open
+  // ONE new draft from it (once per id), never create an invoice outright.
+  const draftAppliedFor = useRef("");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: openNewInvoice/applyQuotation are re-created each render; the guard ref makes this fire once per id
+  useEffect(() => {
+    if (!draftFromQuotationId || !pCreate) return;
+    if (draftAppliedFor.current === draftFromQuotationId) return;
+    if (!(quotations || []).some((q) => q.id === draftFromQuotationId)) return;
+    draftAppliedFor.current = draftFromQuotationId;
+    openNewInvoice();
+    applyQuotation(draftFromQuotationId);
+  }, [draftFromQuotationId, quotations, pCreate]);
+
   const handleSave = async () => {
     if (isSaving) return;
     setIsSaving(true);
@@ -469,6 +632,37 @@ export function Invoices({
           setIsSaving(false);
           return;
         }
+      }
+      // Quotation billing (new invoices only): validate the quantity against
+      // what the quotation still has, for a friendly message. The database
+      // (create_invoice + trg_qi_check_remaining) is the real guard
+      // and also covers a concurrent invoice slipping in after this check.
+      let quotationLink: { quotationId: string; quantity: number } | undefined;
+      if (!editingInvoice && selectedQuotationId) {
+        const billed = quotationBilledQty(form.lineItems, quotationQtyInput);
+        if (!(billed > 0)) {
+          toast.error(
+            "Enter the quantity this invoice bills against the quotation.",
+          );
+          setIsSaving(false);
+          return;
+        }
+        const fresh = await getQuotationRemainingRemote(selectedQuotationId);
+        if (fresh.status !== "success" || !fresh.data) {
+          toast.error(
+            "Could not check the quotation's remaining quantity. Please try again.",
+          );
+          setIsSaving(false);
+          return;
+        }
+        if (billed > fresh.data.remaining) {
+          toast.error(
+            `Exceeds the quotation: ${billed} requested, ${fresh.data.remaining} remaining.`,
+          );
+          setIsSaving(false);
+          return;
+        }
+        quotationLink = { quotationId: selectedQuotationId, quantity: billed };
       }
       // Due Date used to be left blank by default (rendering as an
       // unexplained "—" in the list) unless the user manually filled it
@@ -512,26 +706,18 @@ export function Invoices({
       }
       // Derive invoice number: use user-provided or generate preview.
       // usingAutoNumber tracks whether the user left the field at its
-      // auto-generated suggestion (vs typed a custom number) - needed
-      // below both to decide whether to ask the centralized allocator
-      // for a fresh, DB-atomic number, and for autoRenumberOnConflict.
+      // auto-generated suggestion (vs typed a custom number). An auto number
+      // is allocated by the server INSIDE the create transaction
+      // (create_invoice), so a rejected save never consumes a number; the
+      // preview is only a suggestion. A user-typed number is never replaced.
       const previewSuggestion = previewInvNo();
       const typedInvoiceNumber = (form as any).invoiceNumber?.trim();
       const usingAutoNumber =
         !typedInvoiceNumber || typedInvoiceNumber === previewSuggestion;
-      let invNoToUse = typedInvoiceNumber || previewSuggestion;
-      // Task 5 - centralized, DB-atomic numbering (allocate_document_
-      // number) is now the primary source for the auto-generated case;
-      // previewInvNo()'s in-memory MAX+1 is only a fallback if the RPC
-      // call fails. A user-typed custom number is never overridden.
-      if (usingAutoNumber && !editingInvoice) {
-        const numberResult = await allocateDocumentNumber("INV");
-        if (numberResult.status === "success" && numberResult.data) {
-          invNoToUse = numberResult.data.formattedNumber;
-        }
-      }
-      // Validate no duplicate (only on create)
-      if (!editingInvoice) {
+      const invNoToUse = typedInvoiceNumber || previewSuggestion;
+      // Validate a typed number is not already used (only on create; the
+      // database unique constraint remains the real guard).
+      if (!editingInvoice && !usingAutoNumber) {
         const duplicate = (invoices || []).find((i) => i.invNo === invNoToUse);
         if (duplicate) {
           toast.error(
@@ -697,13 +883,10 @@ export function Invoices({
             termsAndConditions: form.termsAndConditions,
             notes: form.notes,
           },
-          // usingAutoNumber (computed above) already captures exactly
-          // this distinction - true means the field was left as its
-          // auto-generated value (safe to silently retry on a
-          // collision, or was just replaced with a fresh centralized
-          // allocation), false means the user deliberately typed
-          // something else (must not be swapped out silently).
-          { autoRenumberOnConflict: usingAutoNumber },
+          // usingAutoNumber (computed above): true = the server allocates
+          // the number inside the create transaction; false = the user
+          // deliberately typed one (used as is, never swapped silently).
+          { allocateNumber: usingAutoNumber, quotationLink },
         );
 
         if (result.status === "unauthenticated") {
@@ -852,6 +1035,16 @@ export function Invoices({
           : []),
       ]}
       overflow={[
+        ...(pCreate
+          ? [
+              {
+                label: "Duplicate",
+                icon: Copy,
+                onClick: () => openDuplicate(inv),
+                "data-ocid": `invoices.duplicate_button.${i + 1}`,
+              },
+            ]
+          : []),
         ...(pPrint
           ? [
               {
@@ -910,23 +1103,7 @@ export function Invoices({
         {pCreate && (
           <Button
             size="sm"
-            onClick={() => {
-              // Terms & Conditions fix — new invoice starts from the
-              // company's current default (one-time snapshot, same
-              // openNew() pattern CompanyPOs.tsx already uses for
-              // termsAndConditions/companyPOTerms). Never re-read after
-              // this; the invoice owns its own copy from here on.
-              setForm({
-                ...emptyForm(),
-                invoiceNumber: previewInvNo(),
-                termsAndConditions: effectiveInvoiceTerms(
-                  "",
-                  settings.companyTerms,
-                ),
-              });
-              setSelectedQuotationId("");
-              dispatchDialog({ type: "new" });
-            }}
+            onClick={openNewInvoice}
             data-ocid="invoices.create.primary_button"
           >
             <Plus className="w-4 h-4 mr-1" /> New Invoice
@@ -1331,73 +1508,7 @@ export function Invoices({
                   <Label className="text-xs">Select Quotation (optional)</Label>
                   <Select
                     value={selectedQuotationId}
-                    onValueChange={(v) => {
-                      setSelectedQuotationId(v);
-                      const qt = (quotations || []).find((q) => q.id === v);
-                      if (!qt) return;
-                      // Prefer the most recently recorded independent PO;
-                      // fall back to the legacy embedded field for
-                      // quotations that predate per-revision POs.
-                      const qtPOs = (quotationPurchaseOrders || [])
-                        .filter((po) => po.quotationId === qt.id)
-                        .sort((a, b) => b.createdAt - a.createdAt);
-                      // Invoice multi-PO feature (see chat) — when a real
-                      // QuotationPurchaseOrder record exists, add it as a
-                      // real-linked PO entry (quotationPurchaseOrderId
-                      // set); the legacy quotation.recordedPO fallback has
-                      // no real backing record, so it's added as a plain
-                      // text snapshot instead.
-                      const newPO: InvoicePurchaseOrder | null = qtPOs[0]
-                        ? {
-                            id: crypto.randomUUID(),
-                            poNumber: qtPOs[0].poNumber,
-                            poDate: qtPOs[0].poDate,
-                            quotationPurchaseOrderId: qtPOs[0].id,
-                          }
-                        : qt.recordedPO
-                          ? {
-                              id: crypto.randomUUID(),
-                              poNumber: qt.recordedPO.poNumber,
-                              poDate: qt.recordedPO.poDate,
-                            }
-                          : null;
-                      const newItems =
-                        (qt.lineItems || []).length > 0
-                          ? (qt.lineItems || []).map((li) => ({
-                              desc: li.desc,
-                              hsn: li.hsn || "",
-                              qty: li.qty,
-                              rate: li.unitPrice || 0,
-                              amount: li.qty * (li.unitPrice || 0),
-                              projectId: li.projectId,
-                            }))
-                          : undefined;
-                      setForm((p) => {
-                        const custId =
-                          p.customerId || qt.customerId || p.customerId;
-                        const cust = (customers || []).find(
-                          (c) => c.id === custId,
-                        );
-                        return {
-                          ...p,
-                          purchaseOrders:
-                            newPO &&
-                            !p.purchaseOrders.some(
-                              (x) => x.poNumber === newPO.poNumber,
-                            )
-                              ? [...p.purchaseOrders, newPO]
-                              : p.purchaseOrders,
-                          lineItems: newItems ?? p.lineItems,
-                          customerId: custId,
-                          deliveryDestination:
-                            p.deliveryDestination || cust?.address || "",
-                          buyerGstin: cust?.gstin || p.buyerGstin,
-                          buyerAddress: cust?.address || p.buyerAddress,
-                          buyerStateName: cust?.stateName || p.buyerStateName,
-                          buyerStateCode: cust?.stateCode || p.buyerStateCode,
-                        };
-                      });
-                    }}
+                    onValueChange={applyQuotation}
                   >
                     <SelectTrigger
                       data-ocid="invoices.form.quotation.select"
@@ -1430,6 +1541,59 @@ export function Invoices({
                         })}
                     </SelectContent>
                   </Select>
+                  {!editingInvoice &&
+                    selectedQuotationId &&
+                    (() => {
+                      const qt = (quotations || []).find(
+                        (q) => q.id === selectedQuotationId,
+                      );
+                      const billed = quotationBilledQty(
+                        form.lineItems,
+                        quotationQtyInput,
+                      );
+                      const over =
+                        quotationRemaining !== null &&
+                        billed > quotationRemaining.remaining;
+                      return (
+                        <div
+                          className="mt-2 rounded border bg-muted/40 p-2 text-xs space-y-1.5"
+                          data-ocid="invoices.form.quotation_link"
+                        >
+                          <p>
+                            Billing against <b>{qt?.qtNo ?? "quotation"}</b>
+                            {quotationRemaining
+                              ? ` — total ${quotationRemaining.total}, already billed or dispatched ${quotationRemaining.consumed}, remaining ${quotationRemaining.remaining}.`
+                              : " — checking the remaining quantity…"}
+                          </p>
+                          <div className="flex items-center gap-2">
+                            <Label
+                              htmlFor="inv-quotation-qty"
+                              className="text-xs"
+                            >
+                              Quantity billed on this invoice
+                            </Label>
+                            <Input
+                              id="inv-quotation-qty"
+                              type="number"
+                              min={0}
+                              className="h-7 w-24 text-xs"
+                              value={quotationQtyInput ?? String(billed)}
+                              onChange={(e) =>
+                                setQuotationQtyInput(e.target.value)
+                              }
+                              data-ocid="invoices.form.quotation_qty.input"
+                            />
+                          </div>
+                          {over && (
+                            <p className="text-destructive">
+                              Exceeds the {quotationRemaining?.remaining}{" "}
+                              remaining. Reduce the line quantities (or this
+                              figure) — the server will reject it otherwise.
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
                 </div>
                 {/* Customer — full width, auto-fills buyer fields */}
                 <div className="col-span-3">
@@ -1738,7 +1902,7 @@ export function Invoices({
                         );
                         if (toAdd.length === 0) return;
                         const newLines: InvLineItem[] = toAdd.map((proj) => ({
-                          ...newItem(),
+                          ...newItem(resolveHsn(proj, settings)),
                           desc: getCustomerVisibleName(proj),
                           projectId: proj.id,
                         }));
@@ -1756,7 +1920,10 @@ export function Invoices({
                       onClick={() =>
                         setForm((p) => ({
                           ...p,
-                          lineItems: [...p.lineItems, newItem()],
+                          lineItems: [
+                            ...p.lineItems,
+                            newItem(resolveHsn(null, settings)),
+                          ],
                         }))
                       }
                       data-ocid="invoices.form.add_item.button"
@@ -1957,10 +2124,10 @@ export function Invoices({
                   </div>
                 </div>
               </div>
-              {/* Highlighted Notes / Special Instructions — separate from T&C,
+              {/* Highlighted NOTE:- — separate from T&C,
                   printed in a highlighted box on the invoice. */}
               <div className="mt-3">
-                <Label>Notes / Special Instructions</Label>
+                <Label>Note</Label>
                 <Textarea
                   data-ocid="invoices.form.notes.textarea"
                   rows={3}

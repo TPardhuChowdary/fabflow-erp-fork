@@ -45,6 +45,10 @@ export interface NavItem {
   page: Page;
   icon: React.ComponentType<{ className?: string }>;
   moduleKey: string;
+  /** Extra Command Palette search terms (e.g. a feature that moved into this page). */
+  keywords?: string;
+  /** Hide this entry for anyone who can view this module (the feature lives there instead). */
+  unlessModuleKey?: string;
 }
 
 export interface NavGroup {
@@ -298,12 +302,14 @@ export const navGroups: NavGroup[] = [
         moduleKey: "invoices",
       },
       {
-        // Same "invoices" permission: it only reads invoices the user can
-        // already see and prints them (see MonthlyInvoiceExport.tsx).
+        // Monthly Export now lives in Ledger. This entry stays only for
+        // someone who can view invoices but not the Ledger, so nobody who
+        // had access loses it.
         label: "Monthly Export",
         page: "monthly-invoice-export",
         icon: FileDown,
         moduleKey: "invoices",
+        unlessModuleKey: "ledger",
       },
       {
         label: "Payments",
@@ -334,6 +340,7 @@ export const navGroups: NavGroup[] = [
         page: "ledger",
         icon: BookOpen,
         moduleKey: "ledger",
+        keywords: "monthly invoice export",
       },
     ],
   },

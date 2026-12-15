@@ -110,14 +110,25 @@ check(
     src,
   ),
 );
-const newBtn = around('data-ocid="invoices.create.primary_button"', 700);
+// New Invoice: the button just calls openNewInvoice (also used by "Create Invoice"
+// on a quotation), so the checks read that function's body.
+const newBtn = around('data-ocid="invoices.create.primary_button"', 120);
+const openNewStart = src.indexOf("const openNewInvoice = () => {");
+const openNew =
+  openNewStart < 0
+    ? ""
+    : src.slice(openNewStart, src.indexOf("};", openNewStart));
 check(
-  "New Invoice starts from emptyForm()",
-  /\.\.\.emptyForm\(\)/.test(newBtn),
+  "the New Invoice button calls openNewInvoice",
+  /onClick=\{openNewInvoice\}/.test(newBtn),
+);
+check(
+  "New Invoice starts from a fresh emptyForm(...) (default HSN passed in)",
+  /\.\.\.emptyForm\(resolveHsn\(null, settings\)\)/.test(openNew),
 );
 check(
   "New Invoice dispatches 'new' (clears editing target)",
-  /dispatchDialog\(\{ type: "new" \}\)/.test(newBtn),
+  /dispatchDialog\(\{ type: "new" \}\)/.test(openNew),
 );
 check(
   "Edit dispatches 'edit' with the chosen invoice",
@@ -130,14 +141,89 @@ check(
 
 // numbering + existing edit path untouched
 check(
-  "INV number is allocated only at save (once, never on open/close)",
-  (src.match(/allocateDocumentNumber\("INV"\)/g) ?? []).length === 1 &&
-    !newBtn.includes("allocateDocumentNumber"),
+  "the browser never allocates an INV number (the server does, inside create_invoice, at save)",
+  !/allocateDocumentNumber/.test(src) &&
+    /allocateNumber: usingAutoNumber/.test(src),
 );
 check(
   "edit save still updates the edited invoice by its id",
   /if \(editingInvoice\) \{\s*const result = await updateInvoiceRemote\(\{\s*id: editingInvoice\.id,/.test(
     src,
+  ),
+);
+
+// ---- 3. Duplicate Invoice: an UNSAVED new draft that cannot overwrite the source
+const dupStart = src.indexOf("const openDuplicate = (inv: Invoice) => {");
+const dup =
+  dupStart < 0 ? "" : src.slice(dupStart, src.indexOf("\n  };", dupStart));
+check("openDuplicate exists", dup.length > 0);
+check(
+  "Duplicate seeds from handleEdit (copies every commercial field)",
+  /handleEdit\(inv\);/.test(dup),
+);
+check(
+  "Duplicate ends with NO editing target (dispatch 'new')",
+  /dispatchDialog\(\{ type: "new" \}\)/.test(dup),
+);
+check(
+  "Duplicate resets number/date/due date/DC",
+  /invoiceNumber: previewInvNo\(\)/.test(dup) &&
+    /invoiceDate: todayStr\(\)/.test(dup) &&
+    /dueDate: ""/.test(dup) &&
+    /dcId: ""/.test(dup),
+);
+check(
+  "Duplicate allocates no number and copies no quotation lineage",
+  !/allocateDocumentNumber|quotation/i.test(dup.replace(/^\s*\/\/.*$/gm, "")),
+);
+check(
+  "Duplicate is gated by create permission",
+  /label: "Duplicate"/.test(src) &&
+    /pCreate\s*\? \[\s*\{\s*label: "Duplicate"/.test(src),
+);
+
+// ---- 4. Draft-first quotation billing
+check(
+  "the picker and 'Create Invoice' share applyQuotation",
+  /onValueChange=\{applyQuotation\}/.test(src) &&
+    /openNewInvoice\(\);\s*applyQuotation\(draftFromQuotationId\)/.test(src),
+);
+check(
+  "draft opens once per quotation id (ref guard)",
+  /draftAppliedFor\.current === draftFromQuotationId/.test(src),
+);
+const saveStart = src.indexOf("const handleSave = async () => {");
+const save = src.slice(saveStart, src.indexOf("const updateStatus", saveStart));
+const iPre = save.indexOf("getQuotationRemainingRemote(selectedQuotationId)");
+const iCreate = save.indexOf("createInvoiceRemote(");
+check(
+  "quotation quantity is pre-checked before the create call",
+  iPre > 0 && iCreate > iPre,
+);
+check(
+  "quotation billing applies to NEW invoices only",
+  /!editingInvoice && selectedQuotationId/.test(save),
+);
+check(
+  "the lineage is passed to the create call",
+  /\{ allocateNumber: usingAutoNumber, quotationLink \}/.test(save),
+);
+
+// ---- 5. Converted invoices use the COMPANY invoice terms (decision: not the quotation's T&C)
+const applyStart = src.indexOf("const applyQuotation = ");
+const apply =
+  applyStart < 0
+    ? ""
+    : src.slice(applyStart, src.indexOf("\n  };", applyStart));
+check("applyQuotation exists", apply.length > 0);
+check(
+  "a quotation draft never copies the quotation's terms (only lines, taxes, notes, projects)",
+  !/termsAndConditions|\.terms\b/.test(apply.replace(/^\s*\/\/.*$/gm, "")),
+);
+check(
+  "new drafts (incl. from a quotation) start from the company invoice terms",
+  /termsAndConditions: effectiveInvoiceTerms\("", settings\.companyTerms\)/.test(
+    openNew,
   ),
 );
 

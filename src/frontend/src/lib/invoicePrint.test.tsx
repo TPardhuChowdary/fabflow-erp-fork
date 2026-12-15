@@ -82,7 +82,8 @@ const withNotes = renderToStaticMarkup(
     settings={{ companyTerms: "1. COMPANY LIBRARY NOW" }}
   />,
 );
-has("invoice: notes box heading", withNotes, "Notes / Special Instructions");
+has("invoice: notes box heading", withNotes, "NOTE:-");
+has("invoice: old heading gone", withNotes, "Special Instructions", false);
 has("invoice: note text", withNotes, "Deliver before 5pm");
 has("invoice: snapshot terms printed", withNotes, "Snapshot cond B");
 has(
@@ -91,7 +92,16 @@ has(
   "COMPANY LIBRARY NOW",
   false,
 );
-has("invoice: no notes -> no box", html, "Notes / Special Instructions", false);
+has("invoice: no notes -> no box", html, "NOTE:-", false);
+const blankNote = renderToStaticMarkup(
+  <InvoiceDocContent
+    id="t"
+    invoice={{ ...base, notes: "  \n " } as unknown as Invoice}
+    customer={customer}
+    settings={{}}
+  />,
+);
+has("invoice: whitespace-only note -> no box", blankNote, "NOTE:-", false);
 has(
   "invoice: NULL terms print fallback",
   html,
@@ -114,6 +124,8 @@ const qHtml = renderToStaticMarkup(
   />,
 );
 has("quotation: notes box", qHtml, "Customer wants matt finish");
+has("quotation: notes box heading", qHtml, "NOTE:-");
+has("quotation: old heading gone", qHtml, "Special Instructions", false);
 has("quotation: terms printed", qHtml, "Valid 30 days");
 const legacy = renderToStaticMarkup(
   <QuotationDocContent
@@ -123,12 +135,7 @@ const legacy = renderToStaticMarkup(
     settings={{}}
   />,
 );
-has(
-  "quotation: legacy notes==terms not highlighted",
-  legacy,
-  "Notes / Special Instructions",
-  false,
-);
+has("quotation: legacy notes==terms not highlighted", legacy, "NOTE:-", false);
 
 // ── Monthly export: each invoice keeps its own layout inside ONE document ──
 import { consolidatedPrintHtml } from "./monthlyInvoices";

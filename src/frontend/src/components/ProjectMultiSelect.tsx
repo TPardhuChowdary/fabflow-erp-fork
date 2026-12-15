@@ -29,13 +29,15 @@ function rankedProjectOptions(projects: Project[], customerId: string) {
     ...own.map((p) => ({
       value: p.id,
       label: getCustomerVisibleName(p),
-      searchText: p.projectNo,
+      secondary: p.workCategory,
+      searchText: `${p.projectNo} ${p.workCategory ?? ""}`,
       badge: "This Customer",
     })),
     ...rest.map((p) => ({
       value: p.id,
       label: getCustomerVisibleName(p),
-      searchText: p.projectNo,
+      secondary: p.workCategory,
+      searchText: `${p.projectNo} ${p.workCategory ?? ""}`,
     })),
   ];
 }

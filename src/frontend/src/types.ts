@@ -655,7 +655,7 @@ export interface Invoice {
   purchaseOrders?: InvoicePurchaseOrder[];
   bankDetails?: BankDetails;
   termsAndConditions?: string;
-  /** Highlighted Notes / Special Instructions (invoices.notes) — separate from T&C. */
+  /** Highlighted NOTE:- (invoices.notes) — separate from T&C. */
   notes?: string;
   buyerGstin?: string;
   buyerAddress?: string;
@@ -1097,6 +1097,13 @@ export interface Project {
   // project record.
   lifecycleStage?: "sample" | "production_ready" | "production" | "completed";
   materialOwnership?: "company" | "customer" | "mixed";
+  /** Internal work category label (configurable list in Settings). Shown as
+   * muted text under the project name; never printed on customer documents.
+   * Separate from workType, which drives quantity rules. */
+  workCategory?: string;
+  /** Optional per-project default HSN/SAC for new document lines; overrides
+   * the company default. Existing invoices keep their own codes. */
+  defaultHsn?: string;
   // Quantity breakdown, alongside the existing totalQty (which remains
   // the headline/ordered quantity every existing screen already reads).
   orderedQuantity?: number;
@@ -1980,6 +1987,11 @@ export interface AppSettings {
   /** Company T&C library, one condition per line (document forms pick from it). */
   termsLibrary: string;
   companyPOTerms: string;
+  /** Company default HSN/SAC pre-filled on new invoice/quotation lines. Empty
+   * until an admin sets it — never hardcoded. */
+  defaultHsn?: string;
+  /** Work-category list for projects, one per line (empty = built-in list). */
+  workCategories?: string;
   /** AI Agent redesign (see chat) — the assistant's display name shown in
    * the conversation header/empty state. Optional so existing settings
    * objects (pre-dating this field) fall back to the default

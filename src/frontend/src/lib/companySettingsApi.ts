@@ -91,6 +91,8 @@ export type CompanyProfileSettings = Pick<
   | "quotationTerms"
   | "companyPOTerms"
   | "termsLibrary"
+  | "defaultHsn"
+  | "workCategories"
 >;
 
 const COMPANY_PROFILE_KEY = "company_profile";

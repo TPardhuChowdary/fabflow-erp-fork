@@ -1893,6 +1893,8 @@ export const COMPANY_PROFILE_SETTINGS_KEYS = [
   "quotationTerms",
   "companyPOTerms",
   "termsLibrary",
+  "defaultHsn",
+  "workCategories",
 ] as const satisfies readonly (keyof AppSettings)[];
 
 // Legacy Quality system removal — fields that used to be real Store keys

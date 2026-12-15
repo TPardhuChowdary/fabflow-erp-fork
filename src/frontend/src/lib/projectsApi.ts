@@ -98,6 +98,8 @@ function toProjectFields(v: ProjectWritable) {
     work_type: v.workType || "full_manufacturing",
     lifecycle_stage: v.lifecycleStage || null,
     material_ownership: v.materialOwnership || "company",
+    work_category: v.workCategory?.trim() || null,
+    default_hsn: v.defaultHsn?.trim() || null,
     ordered_quantity: v.orderedQuantity ?? null,
     planned_quantity: v.plannedQuantity ?? null,
     received_quantity: v.receivedQuantity ?? null,
@@ -128,7 +130,7 @@ const SELECT_COLUMNS =
   "actual_completion_date, work_type, lifecycle_stage, material_ownership, " +
   "ordered_quantity, planned_quantity, received_quantity, produced_quantity, " +
   "accepted_quantity, rejected_quantity, rework_quantity, returned_quantity, " +
-  "remaining_quantity, overproduction_quantity";
+  "remaining_quantity, overproduction_quantity, work_category, default_hsn";
 
 async function requireSession() {
   if (!isSupabaseConfigured) {

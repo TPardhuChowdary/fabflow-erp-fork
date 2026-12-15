@@ -40,6 +40,8 @@ export interface MultiSelectOption {
   searchText?: string;
   /** Renders a small badge next to the label (e.g. "This Customer"). */
   badge?: string;
+  /** Muted second line under the label (e.g. a project's work category). */
+  secondary?: string;
 }
 
 interface MultiSelectPopoverProps {
@@ -145,7 +147,14 @@ export function MultiSelectPopover({
                     onCheckedChange={() => toggle(o.value)}
                     className="shrink-0"
                   />
-                  <span className="flex-1 truncate">{o.label}</span>
+                  <span className="flex-1 min-w-0">
+                    <span className="block truncate">{o.label}</span>
+                    {o.secondary && (
+                      <span className="block truncate text-[10px] text-muted-foreground">
+                        {o.secondary}
+                      </span>
+                    )}
+                  </span>
                   {o.badge && (
                     <Badge variant="secondary" className="shrink-0 text-[10px]">
                       {o.badge}

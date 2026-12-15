@@ -114,13 +114,22 @@ eq(
 );
 
 eq(
-  "both convert-to-invoice flows send the IST date (the RPC would otherwise stamp the UTC current_date)",
+  "the DC convert-to-invoice flow sends the IST date (the RPC would otherwise stamp the UTC current_date)",
   (
     readFileSync(join(src, "components/ConversionDialogs.tsx"), "utf8").match(
       /invoiceDate: todayIST\(\)/g,
     ) ?? []
   ).length,
-  2,
+  1,
+);
+// Quotation -> invoice is now a draft on the normal form, whose date comes from
+// the form's todayStr() (IST) — no RPC default involved.
+eq(
+  "the invoice form's date default is IST (quotation drafts use it)",
+  /const todayStr = \(\) => todayIST\(\)/.test(
+    readFileSync(join(src, "pages/Invoices.tsx"), "utf8"),
+  ),
+  true,
 );
 
 if (fail) process.exit(1);

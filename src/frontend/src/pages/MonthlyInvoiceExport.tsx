@@ -56,7 +56,9 @@ const inr = (n: number) =>
   `₹${(n ?? 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 const nextFrame = () => new Promise<void>((r) => setTimeout(r, 0));
 
-export function MonthlyInvoiceExport() {
+export function MonthlyInvoiceExport({
+  embedded = false,
+}: { embedded?: boolean } = {}) {
   const { currentUser } = useAuth();
   const { invoices, customers, projects, settings } = useStore();
   const thisYear = new Date().getFullYear();
@@ -185,7 +187,9 @@ export function MonthlyInvoiceExport() {
   return (
     <div className="space-y-4" data-ocid="monthly-export.page">
       <div>
-        <h1 className="text-xl font-bold">Monthly Invoice Export</h1>
+        {!embedded && (
+          <h1 className="text-xl font-bold">Monthly Invoice Export</h1>
+        )}
         <p className="text-sm text-muted-foreground">
           Combine a month's tax invoices into one PDF. Each keeps its original
           layout on its own page; proforma invoices are not included.

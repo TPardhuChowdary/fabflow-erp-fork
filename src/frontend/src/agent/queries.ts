@@ -30,6 +30,7 @@ import {
   type Money,
   invoiceMetrics,
   invoiceTotals,
+  isOverdueInvoice,
   isTaxInvoice,
   projectFinancials,
   projectShare,
@@ -1843,7 +1844,7 @@ export const findAttentionItems: AgentQuery<
     }
     if (canSeeInvoices) {
       for (const inv of s.invoices) {
-        if (inv.status !== "Paid" && inv.dueDate && inv.dueDate < today) {
+        if (isOverdueInvoice(inv, today)) {
           const project = s.projects.find((p) => p.id === inv.projectId);
           items.push({
             type: "invoice_overdue",
@@ -3315,12 +3316,7 @@ export const findCustomersWithOverdueBalanceAndActiveQuotation: AgentQuery<
     for (const cust of s.customers) {
       const overdueInvoices = s.invoices
         .filter(
-          (inv) =>
-            inv.customerId === cust.id &&
-            isTaxInvoice(inv) && // a proforma is not a receivable
-            inv.status !== "Paid" &&
-            inv.dueDate &&
-            inv.dueDate < today,
+          (inv) => inv.customerId === cust.id && isOverdueInvoice(inv, today), // open tax invoice past its IST due date
         )
         .map((inv) => ({
           invNo: inv.invNo,

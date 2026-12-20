@@ -5,20 +5,13 @@
 // no store action). Nothing invented here beyond what the app already
 // does.
 //
-// Two DB triggers fire on payments INSERT: trg_overpayment (BEFORE
-// INSERT, raises a Postgres exception - not RLS - if this payment would
-// exceed the invoice's total_amount) and update_invoice_status() (AFTER
-// INSERT, recomputes invoices.status from SUM(payments.amount) vs
-// total_amount). Neither trigger maintains invoices.paid_amount - Phase
-// 9's own migration doc confirms it is frontend-written, not
-// trigger-derivable - so this file explicitly recomputes and writes it
-// (SUM of all payments for the invoice, a real DB round-trip, not a
-// locally-incremented guess) immediately after the payment insert
-// succeeds, then re-fetches the invoice so the caller gets the
-// trigger-computed status and the just-written paid_amount together in
-// one authoritative row - replacing the old inline
-// `updateInvoice({...inv, paidAmount: newPaid, status})` local patch in
-// Payments.tsx, which becomes dead code.
+// The database owns the payment state: on payments INSERT/UPDATE/DELETE the
+// trg_payment_status trigger recomputes invoices.paid_amount (SUM of the
+// payments) and invoices.status from the amounts (migration 20261216100000),
+// and trg_overpayment (BEFORE INSERT/UPDATE) raises a Postgres exception - not
+// RLS - if a payment would exceed the invoice total. This file therefore only
+// inserts the payment and re-fetches the invoice so the caller gets the
+// trigger-computed paid_amount and status in one authoritative row.
 //
 // The client-side overpayment pre-check in Payments.tsx (fast UX
 // feedback) is preserved as-is; this layer additionally surfaces
@@ -109,25 +102,6 @@ export async function createPaymentRemote(
   }
 
   const payment = transformPaymentRow(paymentData as unknown as PaymentRow);
-
-  // paid_amount is not trigger-maintained - recompute it as a real SUM
-  // over the DB's own payments rows (authoritative, not a local guess),
-  // then write it explicitly.
-  const { data: sumRows, error: sumError } = await gate.client
-    .from("payments")
-    .select("amount")
-    .eq("invoice_id", p.invoiceId);
-  if (sumError) return { status: "error", error: sumError.message };
-  const paidAmount = ((sumRows as { amount: number }[]) ?? []).reduce(
-    (sum, row) => sum + (row.amount ?? 0),
-    0,
-  );
-
-  const { error: updateError } = await gate.client
-    .from("invoices")
-    .update({ paid_amount: paidAmount })
-    .eq("id", p.invoiceId);
-  if (updateError) return { status: "error", error: updateError.message };
 
   const { data: invoiceData, error: invoiceError } = await gate.client
     .from("invoices")

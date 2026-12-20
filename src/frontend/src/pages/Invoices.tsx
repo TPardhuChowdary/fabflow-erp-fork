@@ -75,6 +75,7 @@ import {
 import { effectiveInvoiceTerms } from "../lib/termsConditions";
 
 import { todayIST } from "@/lib/businessDate";
+import { isOverdueInvoice, overdueDays } from "@/lib/invoiceFinancials";
 import { CustomerSelect } from "../components/CustomerSelect";
 import {
   InvoiceReferences,
@@ -87,7 +88,6 @@ import {
   createInvoiceRemote,
   deleteInvoiceRemote,
   updateInvoiceRemote,
-  updateInvoiceStatusRemote,
 } from "../lib/invoicesApi";
 import {
   generateDocumentFilename,
@@ -104,12 +104,7 @@ import {
   canView,
 } from "../permissions";
 import { useStore } from "../store";
-import type {
-  InvLineItem,
-  Invoice,
-  InvoicePurchaseOrder,
-  InvoiceStatus,
-} from "../types";
+import type { InvLineItem, Invoice, InvoicePurchaseOrder } from "../types";
 
 const newItem = (hsn = ""): InvLineItem => ({
   desc: "",
@@ -170,6 +165,23 @@ interface InvoicesProps {
   draftFromQuotationId?: string;
 }
 
+// Payment status is derived from the money (see lib/invoiceFinancials.ts); Overdue is a
+// separate flag, not a status. A proforma is a document, not a receivable: no status.
+function InvoiceStatusBadges({ inv }: { inv: Invoice }) {
+  if (inv.invoiceType === "proforma")
+    return (
+      <span className="text-xs text-muted-foreground italic">
+        Document only
+      </span>
+    );
+  return (
+    <>
+      <StatusBadge status={inv.status} />
+      {isOverdueInvoice(inv) && <StatusBadge status="Overdue" />}
+    </>
+  );
+}
+
 export function Invoices({
   highlightInvoiceId,
   onViewProject,
@@ -217,7 +229,6 @@ export function Invoices({
     updateInvoice,
     deleteInvoice,
     removePaymentsForInvoice,
-    addAuditLog,
     addProjectActivity,
     settings,
   } = useStore();
@@ -758,6 +769,21 @@ export function Invoices({
         selectedCust?.email ||
         "";
 
+      // The database keeps status = f(total, received), but it cannot refuse a
+      // lower total (lines are replaced in separate requests), so stop it here:
+      // a total below the money already received would show as Paid with an
+      // overpayment. Record a refund/credit note instead of shrinking the invoice.
+      if (
+        editingInvoice &&
+        Math.round(total * 100) <
+          Math.round((editingInvoice.paidAmount ?? 0) * 100)
+      ) {
+        toast.error(
+          `Total ₹${total.toLocaleString("en-IN")} is below the ₹${(editingInvoice.paidAmount ?? 0).toLocaleString("en-IN")} already received on this invoice.`,
+        );
+        setIsSaving(false);
+        return;
+      }
       if (editingInvoice) {
         const result = await updateInvoiceRemote({
           id: editingInvoice.id,
@@ -924,44 +950,6 @@ export function Invoices({
       handleAfterSave();
     } finally {
       setIsSaving(false);
-    }
-  };
-
-  const updateStatus = async (id: string, status: InvoiceStatus) => {
-    if (!pEdit) {
-      toast.error("Access restricted: edit permission required");
-      return;
-    }
-    const inv = (invoices || []).find((x) => x.id === id);
-    if (inv) {
-      const result = await updateInvoiceStatusRemote(
-        id,
-        status,
-        status === "Paid",
-      );
-      if (result.status === "unauthenticated") {
-        toast.error("You must be signed in to update an invoice");
-        return;
-      }
-      if (result.status === "denied") {
-        toast.error("You do not have permission to update invoices");
-        return;
-      }
-      if (result.status === "error" || !result.data) {
-        toast.error(result.error || "Failed to update status");
-        return;
-      }
-      updateInvoice(result.data);
-      addAuditLog({
-        module: "invoices",
-        action: "status_change",
-        entityId: id,
-        entityLabel: inv.invNo ?? id,
-        changedBy: currentUser?.username ?? "unknown",
-        oldValue: inv.status,
-        newValue: status,
-      });
-      toast.success("Status updated");
     }
   };
 
@@ -1155,7 +1143,9 @@ export function Invoices({
                     {cust?.name ?? "—"}
                   </div>
                 </div>
-                <StatusBadge status={inv.status} />
+                <div className="flex flex-col items-end gap-1">
+                  <InvoiceStatusBadges inv={inv} />
+                </div>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-3">
                 <div>
@@ -1188,8 +1178,8 @@ export function Invoices({
                 </div>
               </div>
               {(() => {
-                const daysAfterDue = daysBetween(inv.dueDate);
-                if (daysAfterDue > 0 && inv.status !== "Paid") {
+                const daysAfterDue = overdueDays(inv);
+                if (daysAfterDue > 0) {
                   return (
                     <div className="text-xs text-destructive font-medium mt-1">
                       {daysAfterDue} days overdue
@@ -1199,39 +1189,13 @@ export function Invoices({
                 return null;
               })()}
               {/* Mouse-only stopPropagation guard so the card's own onClick
-                  (View) doesn't fire when using the status Select/RowActions
+                  (View) doesn't fire when using the RowActions
                   below — both already have their own keyboard handling. */}
               {/* biome-ignore lint/a11y/useKeyWithClickEvents: see comment above */}
               <div
                 className="flex items-center justify-between border-t pt-3"
                 onClick={(e) => e.stopPropagation()}
               >
-                {inv.invoiceType !== "proforma" && (
-                  <Select
-                    value={inv.status}
-                    disabled={!pEdit}
-                    onValueChange={(v) =>
-                      updateStatus(inv.id, v as InvoiceStatus)
-                    }
-                  >
-                    <SelectTrigger
-                      className="h-8 text-xs w-32"
-                      disabled={!pEdit}
-                      data-ocid={`invoices.status.select.${i + 1}`}
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {(
-                        ["Unpaid", "PartiallyPaid", "Paid"] as InvoiceStatus[]
-                      ).map((s) => (
-                        <SelectItem key={s} value={s} className="text-xs">
-                          {s === "PartiallyPaid" ? "Partially Paid" : s}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
                 <div className="ml-auto">
                   <InvoiceRowActions inv={inv} i={i} />
                 </div>
@@ -1275,9 +1239,6 @@ export function Invoices({
                 <TableHead className="text-xs font-semibold">Total</TableHead>
                 <TableHead className="text-xs font-semibold">Paid</TableHead>
                 <TableHead className="text-xs font-semibold">Status</TableHead>
-                <TableHead className="text-xs font-semibold w-36">
-                  Update
-                </TableHead>
                 <TableHead className="text-xs font-semibold">Actions</TableHead>
               </TableRow>
             </TableHeader>
@@ -1328,7 +1289,7 @@ export function Invoices({
                         const daysAfterDelivery = daysBetween(
                           (inv as any).deliveryDate,
                         );
-                        const daysAfterDue = daysBetween(inv.dueDate);
+                        const daysAfterDue = overdueDays(inv);
                         return (
                           <div className="space-y-0.5">
                             {daysAfterDelivery > 0 && (
@@ -1336,7 +1297,7 @@ export function Invoices({
                                 {daysAfterDelivery}d since delivery
                               </div>
                             )}
-                            {daysAfterDue > 0 && inv.status !== "Paid" && (
+                            {daysAfterDue > 0 && (
                               <div className="text-destructive font-medium">
                                 {daysAfterDue}d overdue
                               </div>
@@ -1355,43 +1316,9 @@ export function Invoices({
                       {fmt(inv.paidAmount ?? 0)}
                     </TableCell>
                     <TableCell>
-                      <StatusBadge status={inv.status} />
-                    </TableCell>
-                    <TableCell onClick={(e) => e.stopPropagation()}>
-                      {inv.invoiceType === "proforma" ? (
-                        <span className="text-xs text-muted-foreground italic">
-                          Document only
-                        </span>
-                      ) : (
-                        <Select
-                          value={inv.status}
-                          disabled={!pEdit}
-                          onValueChange={(v) =>
-                            updateStatus(inv.id, v as InvoiceStatus)
-                          }
-                        >
-                          <SelectTrigger
-                            className="h-6 text-xs w-32"
-                            disabled={!pEdit}
-                            data-ocid={`invoices.status.select.${i + 1}`}
-                          >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {(
-                              [
-                                "Unpaid",
-                                "PartiallyPaid",
-                                "Paid",
-                              ] as InvoiceStatus[]
-                            ).map((s) => (
-                              <SelectItem key={s} value={s} className="text-xs">
-                                {s === "PartiallyPaid" ? "Partially Paid" : s}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      )}
+                      <div className="flex flex-wrap items-center gap-1">
+                        <InvoiceStatusBadges inv={inv} />
+                      </div>
                     </TableCell>
                     <TableCell onClick={(e) => e.stopPropagation()}>
                       <InvoiceRowActions inv={inv} i={i} />
@@ -1402,7 +1329,7 @@ export function Invoices({
               {filtered.length === 0 && (
                 <TableRow>
                   <TableCell
-                    colSpan={11}
+                    colSpan={10}
                     className="text-center py-8 text-sm text-muted-foreground"
                     data-ocid="invoices.list.empty_state"
                   >

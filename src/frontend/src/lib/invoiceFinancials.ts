@@ -1,4 +1,5 @@
-import type { Invoice } from "../types";
+import type { Invoice, InvoiceStatus } from "../types";
+import { todayIST } from "./businessDate";
 
 // ONE place for invoice money. Every screen, export and agent answer that
 // reports revenue, GST, receivables or a project's share of them goes through
@@ -9,7 +10,7 @@ import type { Invoice } from "../types";
 //   taxable      revenue excluding GST         invoice.subtotal
 //   gst          GST                           gross - taxable
 //   gross        invoice value including GST   invoice.totalAmount
-//   paid         payments received             invoice.paidAmount (kept in step with the payments table by paymentsApi.ts)
+//   paid         payments received             invoice.paidAmount (the database keeps it equal to SUM(payments))
 //   outstanding  receivable, GST included      gross - paid
 //
 // Which metric where:  project profitability -> taxable   |   receivables / what a
@@ -42,6 +43,34 @@ export const isTaxInvoice = (inv: Pick<Invoice, "invoiceType">) =>
 const paise = (rupees: number) => Math.round((rupees || 0) * 100);
 const rupees = (p: number) => p / 100;
 const FIELDS = ["taxable", "gst", "gross", "paid", "outstanding"] as const;
+
+/** Payment status is derived from the money, never chosen by hand. The same rule as
+ *  public.invoice_payment_status() in the database (2-decimal comparison):
+ *  nothing received -> Unpaid; received >= total -> Paid; otherwise PartiallyPaid.
+ *  A zero-value invoice with no payment stays Unpaid but is never "open" (nothing outstanding).
+ *  "Overdue" is not a payment status - see isOverdueInvoice. */
+// ponytail: float paise rounding (the module's one convention); it can differ from the
+// database's numeric rounding only at an exact half-paisa, which 2-decimal stored amounts cannot hold.
+export function paymentStatus(total: number, paid: number): InvoiceStatus {
+  const p = paise(paid);
+  if (p <= 0) return "Unpaid";
+  return p >= paise(total) ? "Paid" : "PartiallyPaid";
+}
+
+/** A receivable: a confirmed (tax) invoice with money still to collect. Proforma is never open. */
+export const isOpenInvoice = (inv: Invoice) =>
+  isTaxInvoice(inv) && invoiceMetrics(inv).outstanding > 0;
+
+/** Open AND past its due date, on the IST calendar (the due date itself is not overdue). */
+export const isOverdueInvoice = (inv: Invoice, today: string = todayIST()) =>
+  isOpenInvoice(inv) && !!inv.dueDate && inv.dueDate.slice(0, 10) < today;
+
+/** Whole calendar days past the due date (0 unless overdue). Date parts only, so no clock or time zone creeps in. */
+export function overdueDays(inv: Invoice, today: string = todayIST()): number {
+  if (!isOverdueInvoice(inv, today)) return 0;
+  const day = (d: string) => Date.parse(`${d.slice(0, 10)}T00:00:00Z`);
+  return Math.round((day(today) - day(inv.dueDate)) / 86_400_000);
+}
 
 /** Exact sum of money amounts (in paise, so no float drift). */
 export function sumMoney(list: Money[]): Money {

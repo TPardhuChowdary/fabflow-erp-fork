@@ -44,6 +44,10 @@ import { toast } from "sonner";
 import { useAuth } from "../AuthContext";
 import { StatusBadge } from "../components/StatusBadge";
 import { todayIST } from "../lib/businessDate";
+import {
+  isOpenInvoice,
+  isOverdueInvoice as isOverdue,
+} from "../lib/invoiceFinancials";
 import { updateInvoiceReminderRemote } from "../lib/invoicesApi";
 import { createPaymentRemote } from "../lib/paymentsApi";
 import {
@@ -60,14 +64,6 @@ const MODES: PaymentMode[] = ["Cash", "Cheque", "NEFT", "RTGS", "UPI"];
 const REMINDER_TYPES: ReminderType[] = ["Manual", "Follow-up", "Final Notice"];
 const REMINDER_METHODS: ReminderMethod[] = ["WhatsApp", "Email"];
 
-function isOverdue(
-  inv: { dueDate: string; status: string } | undefined | null,
-): boolean {
-  if (!inv) return false;
-  return (
-    !!inv.dueDate && new Date(inv.dueDate) < new Date() && inv.status !== "Paid"
-  );
-}
 function getReminderTone(count: number): { subject: string; message: string } {
   if (count === 0) {
     return {
@@ -296,9 +292,7 @@ function PaymentsInner() {
   }
 
   const sorted = [...payments].sort((a, b) => b.createdAt - a.createdAt);
-  const unpaid = invoices.filter(
-    (i) => i.status !== "Paid" && (i.invoiceType ?? "tax") !== "proforma",
-  );
+  const unpaid = invoices.filter(isOpenInvoice);
 
   const getDefaultMethod = (): ReminderMethod => "WhatsApp";
 
@@ -476,11 +470,7 @@ function PaymentsInner() {
   const fmt = (n: number) => `₹${n.toLocaleString("en-IN")}`;
 
   // Receivables stats
-  const pendingCount = invoices.filter(
-    (i) =>
-      (i.status === "Unpaid" || i.status === "PartiallyPaid") &&
-      (i.invoiceType ?? "tax") !== "proforma",
-  ).length;
+  const pendingCount = invoices.filter(isOpenInvoice).length;
   const overdueCount = invoices.filter(
     (i) => isOverdue(i) && (i.invoiceType ?? "tax") !== "proforma",
   ).length;
@@ -1263,29 +1253,22 @@ function PaymentsInner() {
                       <SelectValue placeholder="Select invoice" />
                     </SelectTrigger>
                     <SelectContent>
-                      {invoices
-                        .filter(
-                          (i) =>
-                            i.status !== "Paid" &&
-                            (i.invoiceType ?? "tax") !== "proforma",
-                        )
-                        .map((inv) => {
-                          const cust = customers.find(
-                            (c) => c.id === inv.customerId,
-                          );
-                          const balance =
-                            (inv.totalAmount ?? 0) - (inv.paidAmount ?? 0);
-                          return (
-                            <SelectItem
-                              key={inv.id}
-                              value={inv.id}
-                              className="text-sm"
-                            >
-                              {inv.invNo} — {cust?.name} (Balance:{" "}
-                              {fmt(balance)})
-                            </SelectItem>
-                          );
-                        })}
+                      {invoices.filter(isOpenInvoice).map((inv) => {
+                        const cust = customers.find(
+                          (c) => c.id === inv.customerId,
+                        );
+                        const balance =
+                          (inv.totalAmount ?? 0) - (inv.paidAmount ?? 0);
+                        return (
+                          <SelectItem
+                            key={inv.id}
+                            value={inv.id}
+                            className="text-sm"
+                          >
+                            {inv.invNo} — {cust?.name} (Balance: {fmt(balance)})
+                          </SelectItem>
+                        );
+                      })}
                     </SelectContent>
                   </Select>
                 </div>

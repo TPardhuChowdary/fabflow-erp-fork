@@ -34,7 +34,7 @@ import {
   Zap,
 } from "lucide-react";
 import type React from "react";
-import { invoiceTotals } from "../lib/invoiceFinancials";
+import { invoiceTotals, isOverdueInvoice } from "../lib/invoiceFinancials";
 import { getStageInspectionGate } from "../qms/lib/productionGate";
 import { useQmsStore } from "../qms/store/useQmsStore";
 import { useStore } from "../store";
@@ -89,13 +89,7 @@ export function AttentionLayer({ onNavigate }: Props) {
   const today = new Date();
   const todayMs = today.getTime();
 
-  const overdueInvoices = (invoices || []).filter(
-    (i) =>
-      i.status !== "Paid" &&
-      i.invoiceType !== "proforma" &&
-      i.dueDate &&
-      new Date(i.dueDate).getTime() < todayMs,
-  );
+  const overdueInvoices = (invoices || []).filter((i) => isOverdueInvoice(i));
 
   const overduePayables = (payables || []).filter(
     (p) =>

@@ -46,6 +46,7 @@ const colorMap: Record<string, string> = {
   Unpaid: "bg-destructive/10 text-destructive border-destructive/30",
   PartiallyPaid: "bg-warning/15 text-warning border-warning/30",
   Paid: "bg-success/10 text-success border-success/30",
+  Overdue: "bg-destructive/10 text-destructive border-destructive/30",
   // Email Outbound Send (Phase 5) — Draft/Sent/Confirmed/Rejected reuse
   // the entries above (each status list renders standalone, so token
   // reuse never puts two same-colored badges side by side).

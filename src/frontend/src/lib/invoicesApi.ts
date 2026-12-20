@@ -13,13 +13,11 @@
 // invoices.total_amount is trigger-owned (update_invoice_total(), fires on
 // invoice_items INSERT/UPDATE) - never trusted from the locally-sent
 // payload; always re-fetched after the items write completes.
-// invoices.status is trigger-owned by update_invoice_status() (fires on
-// payments INSERT/UPDATE only) - untouched by anything in this file except
-// updateInvoiceStatusRemote(), which mirrors the existing manual-override
-// "Update Status" UI action (Invoices.tsx's updateStatus, independent of
-// payment-driven status changes, preserved exactly as today).
-// invoices.paid_amount is explicitly NOT trigger-derived (confirmed by
-// Phase 9's own migration doc) - maintained by paymentsApi.ts instead.
+// invoices.status and invoices.paid_amount are owned by the database
+// (recompute_invoice_payment(), fired by trg_payment_status on payments
+// INSERT/UPDATE/DELETE and by a total_amount change): status is derived from
+// total vs paid, paid_amount is the SUM of the payments. They are never sent on
+// an edit (a stale tab cannot overwrite them); a new invoice starts Unpaid / 0.
 //
 // Excluded from InvoiceWritable (confirmed dead / not DB columns):
 // bankDetails, invoiceNumber (UI-form-only duplicate of invNo), soId (zero
@@ -100,8 +98,6 @@ function toInvoiceFields(v: InvoiceWritable) {
     invoice_date: v.invoiceDate || null,
     due_date: v.dueDate || null,
     payment_terms: v.paymentTerms,
-    status: v.status,
-    paid_amount: v.paidAmount,
     delivery_vehicle_no: v.deliveryVehicleNo || null,
     delivery_destination: v.deliveryDestination || null,
     po_number: v.poNumber || null,
@@ -332,7 +328,11 @@ export async function createInvoiceRemote(
 
   for (let attempt = 1; attempt <= MAX_INV_NUMBER_ATTEMPTS; attempt++) {
     const { data, error } = await client.rpc("create_invoice", {
-      p_invoice: toInvoiceFields(candidate),
+      p_invoice: {
+        ...toInvoiceFields(candidate),
+        status: "Unpaid",
+        paid_amount: 0,
+      },
       p_items: candidate.lineItems.map((i) => toInvoiceItemFields(i)),
       p_po_refs: (candidate.purchaseOrders ?? []).map((p) =>
         toInvoicePOFields(p),
@@ -425,44 +425,6 @@ export async function updateInvoiceRemote(
   return fetchFullInvoice(gate.client, inv.id);
 }
 
-// Scalar-only status update, mirroring Invoices.tsx's existing manual
-// "Update Status" action - independent of, and does not touch,
-// invoice_items. Does not go through the full updateInvoiceRemote path
-// since that would needlessly delete/re-insert every line item just to
-// change one or two columns. `clearReminderEnabled` preserves the
-// existing behavior of turning reminders off when a user manually marks
-// an invoice Paid (Invoices.tsx's updateStatus).
-export async function updateInvoiceStatusRemote(
-  id: string,
-  status: Invoice["status"],
-  clearReminderEnabled = false,
-): Promise<WriteResult<Invoice>> {
-  const gate = await requireSession();
-  if (!gate.ok) return gate.result;
-
-  const fields: { status: Invoice["status"]; reminder_enabled?: boolean } = {
-    status,
-  };
-  if (clearReminderEnabled) fields.reminder_enabled = false;
-
-  const { data, error } = await gate.client
-    .from("invoices")
-    .update(fields)
-    .eq("id", id)
-    .select("id");
-
-  if (error) return { status: "error", error: error.message };
-  const rows = (data as { id: string }[]) ?? [];
-  if (rows.length === 0) {
-    return {
-      status: "denied",
-      error: "No row was updated (blocked by RLS, or the row does not exist)",
-    };
-  }
-
-  return fetchFullInvoice(gate.client, id);
-}
-
 // Scalar-only reminder-field patch, mirroring Payments.tsx's existing
 // reminder-tracking call sites (send reminder, change frequency, set a
 // custom next-reminder date) - none of these touch invoice_items, so this
@@ -517,7 +479,7 @@ export async function updateInvoiceReminderRemote(
 }
 
 // E-Way Bill attachment — scalar-only patch, same shape/reasoning as
-// updateInvoiceStatusRemote/updateInvoiceReminderRemote above (doesn't
+// updateInvoiceReminderRemote above (doesn't
 // touch invoice_items). `doc: null` clears the attachment (not currently
 // exposed in the UI, but kept symmetric). Presence of eway_bill_document
 // on the returned Invoice is the sole source of truth for "E-Way Bill

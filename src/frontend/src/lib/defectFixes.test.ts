@@ -53,7 +53,7 @@ check(
 const dash = src("../pages/Dashboard.tsx");
 check(
   "F3 Dashboard uses the shared rule, not the status string",
-  dash.includes("isTaxInvoice(i) && invoiceMetrics(i).outstanding > 0") &&
+  dash.includes("invoices.filter(isOpenInvoice)") &&
     !dash.includes('i.status === "Unpaid"'),
 );
 

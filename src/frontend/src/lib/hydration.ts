@@ -21,6 +21,7 @@
 import { getCompanySettingsRemote } from "@/lib/companySettingsApi";
 import type { CompanyProfileSettings } from "@/lib/companySettingsApi";
 import { rowToDie } from "@/lib/diesApi";
+import { paymentStatus } from "@/lib/invoiceFinancials";
 import type {
   BillableServiceRow,
   RateHistoryRow,
@@ -97,7 +98,6 @@ import type {
   InventoryPurchase,
   Invoice,
   InvoicePurchaseOrder,
-  InvoiceStatus,
   JobCard,
   JobCardException,
   JobCardInspectionEvent,
@@ -3459,7 +3459,9 @@ export function transformInvoiceRow(row: InvoiceRow): Invoice {
     invoiceDate: row.invoice_date ?? "",
     dueDate: row.due_date ?? "",
     paymentTerms: row.payment_terms ?? "",
-    status: (row.status as InvoiceStatus | null) ?? "Unpaid",
+    // Derived, never trusted from the stored column: a stale or hand-set status
+    // cannot show. The database derives the same value (invoice_payment_status).
+    status: paymentStatus(row.total_amount ?? 0, row.paid_amount ?? 0),
     paidAmount: row.paid_amount ?? 0,
     deliveryVehicleNo: row.delivery_vehicle_no ?? undefined,
     deliveryDestination: row.delivery_destination ?? undefined,

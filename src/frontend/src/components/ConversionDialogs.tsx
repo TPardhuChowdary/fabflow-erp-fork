@@ -42,6 +42,7 @@ import {
   getQuotationRemainingRemote,
 } from "@/lib/documentConversionApi";
 import type { ConversionErrorCategory } from "@/lib/documentConversionApi";
+import { suggestTax } from "@/lib/taxRegime";
 import type { DeliveryChallan, InvLineItem, Invoice, Quotation } from "@/types";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -345,6 +346,16 @@ export function DcToInvoiceDialog({
   const [invoiceType, setInvoiceType] = useState<"tax" | "proforma">("tax");
   const [termsAndConditions, setTermsAndConditions] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  // GST for this invoice is suggested from your state, the customer's state and the standard rate in
+  // Settings (lib/taxRegime.ts); the wrapper no longer assumes 9/9/0 when none is passed.
+  const taxSettings = useStore((s) => s.settings);
+  const dcCustomer = useStore((s) =>
+    s.customers.find((c) => c.id === primaryDc?.customerId),
+  );
+  const tax = suggestTax(taxSettings, {
+    buyerStateCode: dcCustomer?.stateCode,
+    buyerGstin: dcCustomer?.gstin,
+  });
 
   useEffect(() => {
     if (!open || !primaryDc) return;
@@ -408,11 +419,20 @@ export function DcToInvoiceDialog({
       );
       return;
     }
+    if (invoiceType === "tax" && !tax.rates) {
+      toast.error(
+        `GST rates could not be chosen: ${tax.missing.join(", ")} not set. Set them, or create this invoice from the Invoices page where the rates can be entered.`,
+      );
+      return;
+    }
     setSubmitting(true);
     const res = await convertDcToInvoiceRemote({
       invoiceDate: todayIST(), // else the database stamps its own UTC date
       dcs: allocations,
       lineItems,
+      cgstRate: tax.rates?.cgstRate ?? 0,
+      sgstRate: tax.rates?.sgstRate ?? 0,
+      igstRate: tax.rates?.igstRate ?? 0,
       paymentTerms,
       invoiceType,
       termsAndConditions: termsAndConditions || undefined,
@@ -528,6 +548,14 @@ export function DcToInvoiceDialog({
               onChange={(e) => setTermsAndConditions(e.target.value)}
             />
           </div>
+          <p
+            className={`text-xs ${tax.rates ? "text-muted-foreground" : "text-amber-700 dark:text-amber-400"}`}
+            data-ocid="dc_to_invoice.tax_note"
+          >
+            {tax.rates
+              ? `GST: ${tax.regime === "intra" ? `CGST ${tax.rates.cgstRate}% + SGST ${tax.rates.sgstRate}%` : `IGST ${tax.rates.igstRate}%`} (your state ${tax.supplier}, place of supply ${tax.place}). You can edit the invoice afterwards.`
+              : `GST rates cannot be chosen yet: ${tax.missing.join(", ")} not set.`}
+          </p>
         </div>
         <div className="flex justify-end gap-2 mt-4">
           <Button variant="outline" onClick={onClose} disabled={submitting}>

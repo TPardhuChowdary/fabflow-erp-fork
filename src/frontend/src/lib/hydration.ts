@@ -3329,7 +3329,7 @@ export const INVOICE_COLUMNS =
   "invoice_date, due_date, payment_terms, status, paid_amount, " +
   "delivery_vehicle_no, delivery_destination, po_number, po_date, " +
   "buyer_gstin, buyer_address, buyer_state_name, buyer_state_code, " +
-  "invoice_type, reminder_enabled, reminder_interval_days, " +
+  "place_of_supply_state_code, invoice_type, reminder_enabled, reminder_interval_days, " +
   "reminder_frequency_days, next_reminder_at, last_reminder_sent_at, " +
   "reminder_count, next_reminder_custom_date, selected_email, " +
   "eway_bill_document, terms_and_conditions, notes, created_at";
@@ -3408,6 +3408,7 @@ export interface InvoiceRow {
   buyer_address: string | null;
   buyer_state_name: string | null;
   buyer_state_code: string | null;
+  place_of_supply_state_code: string | null;
   invoice_type: string | null;
   reminder_enabled: boolean | null;
   reminder_interval_days: number | null;
@@ -3480,6 +3481,7 @@ export function transformInvoiceRow(row: InvoiceRow): Invoice {
     buyerAddress: row.buyer_address ?? undefined,
     buyerStateName: row.buyer_state_name ?? undefined,
     buyerStateCode: row.buyer_state_code ?? undefined,
+    placeOfSupplyStateCode: row.place_of_supply_state_code ?? undefined,
     invoiceType: (row.invoice_type as "tax" | "proforma" | null) ?? "tax",
     createdAt: new Date(row.created_at).getTime(),
     reminderEnabled: row.reminder_enabled ?? undefined,

@@ -1894,6 +1894,7 @@ export const COMPANY_PROFILE_SETTINGS_KEYS = [
   "companyPOTerms",
   "termsLibrary",
   "defaultHsn",
+  "defaultGstRate",
   "workCategories",
 ] as const satisfies readonly (keyof AppSettings)[];
 

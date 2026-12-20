@@ -84,6 +84,7 @@ import {
 } from "@/lib/quotationsApi";
 import { createScrapRecordRemote } from "@/lib/scrapApi";
 import { getSupabase } from "@/lib/supabaseClient";
+import { suggestTax } from "@/lib/taxRegime";
 import {
   createTenderRemote,
   createTenderRequirementRemote,
@@ -2327,9 +2328,12 @@ function computeNextInvNumber(existingInvNumbers: string[]): string {
 //     Dispatched/Delivered requirement is invented.
 //   - status is always "Unpaid" and paidAmount always 0 on create, exactly
 //     as Invoices.tsx hardcodes both — never accepted as input here.
-//   - cgstRate/sgstRate/igstRate default 9/9/0 (Invoices.tsx's own
-//     defaults) — no interstate/intrastate auto-switching exists anywhere
-//     in the real app, so none is invented here either.
+//   - cgstRate/sgstRate/igstRate: when the caller gives none of the three,
+//     they are suggested exactly as the invoice form does (lib/taxRegime.ts:
+//     your state vs the customer's state, at the standard rate in Settings);
+//     when that is impossible the action refuses and asks for the rates —
+//     it never assumes 9/9/0. Any rate the caller does give is used as is
+//     (the others count as 0).
 //   - dueDate, when not supplied, is derived from invoiceDate +
 //     parseInt(paymentTerms) days — mirrors Invoices.tsx's
 //     resolvedDueDate exactly.
@@ -2392,15 +2396,16 @@ export const createInvoice: AgentAction = {
       },
       cgstRate: {
         type: "number",
-        description: "CGST %, optional, defaults to 9.",
+        description:
+          "CGST %, optional. Give cgstRate and sgstRate for a same-state supply, or igstRate for another state. If you give none of the three they are chosen from your state, the customer's state and the standard GST rate in Settings; if that is not possible the action asks for them.",
       },
       sgstRate: {
         type: "number",
-        description: "SGST %, optional, defaults to 9.",
+        description: "SGST %, optional (see cgstRate).",
       },
       igstRate: {
         type: "number",
-        description: "IGST %, optional, defaults to 0.",
+        description: "IGST %, optional (see cgstRate).",
       },
     },
     required: ["customerId", "lineItemsJson"],
@@ -2449,9 +2454,10 @@ export const createInvoice: AgentAction = {
       invoiceDate: (p.invoiceDate as string) || "",
       dueDate: (p.dueDate as string) || "",
       paymentTerms: (p.paymentTerms as string) || "30 days",
-      cgstRate: p.cgstRate !== undefined ? Number(p.cgstRate) : 9,
-      sgstRate: p.sgstRate !== undefined ? Number(p.sgstRate) : 9,
-      igstRate: p.igstRate !== undefined ? Number(p.igstRate) : 0,
+      // undefined = not given; execute() then suggests them (never a fixed default).
+      cgstRate: p.cgstRate !== undefined ? Number(p.cgstRate) : undefined,
+      sgstRate: p.sgstRate !== undefined ? Number(p.sgstRate) : undefined,
+      igstRate: p.igstRate !== undefined ? Number(p.igstRate) : undefined,
     };
   },
   execute: async (p): Promise<AgentActionOutcome> => {
@@ -2511,9 +2517,24 @@ export const createInvoice: AgentAction = {
 
     const lineItems = p.lineItems as InvLineItem[];
     const subtotal = lineItems.reduce((sum, it) => sum + it.amount, 0);
-    const cgstRate = p.cgstRate as number;
-    const sgstRate = p.sgstRate as number;
-    const igstRate = p.igstRate as number;
+    const given = [p.cgstRate, p.sgstRate, p.igstRate] as (
+      | number
+      | undefined
+    )[];
+    let [cgstRate, sgstRate, igstRate] = given.map((r) => r ?? 0);
+    if (given.every((r) => r === undefined)) {
+      const sug = suggestTax(s.settings, {
+        buyerStateCode: customer.stateCode,
+        buyerGstin: customer.gstin,
+      });
+      if (!sug.rates) {
+        return {
+          ok: false,
+          message: `I can't choose the GST rates: ${sug.missing.join(", ")} not set. Tell me the rates (cgstRate and sgstRate for a same-state supply, or igstRate for another state), or set them up in Settings.`,
+        };
+      }
+      ({ cgstRate, sgstRate, igstRate } = sug.rates);
+    }
     const cgstAmt = Math.round((subtotal * cgstRate) / 100);
     const sgstAmt = Math.round((subtotal * sgstRate) / 100);
     const igstAmt = Math.round((subtotal * igstRate) / 100);

@@ -661,6 +661,8 @@ export interface Invoice {
   buyerAddress?: string;
   buyerStateName?: string;
   buyerStateCode?: string;
+  /** GST state code of the place of supply (invoices.place_of_supply_state_code); blank = the buyer's state. */
+  placeOfSupplyStateCode?: string;
   invoiceType?: "tax" | "proforma";
   createdAt: number;
   reminderEnabled?: boolean;
@@ -1990,6 +1992,9 @@ export interface AppSettings {
   /** Company default HSN/SAC pre-filled on new invoice/quotation lines. Empty
    * until an admin sets it — never hardcoded. */
   defaultHsn?: string;
+  /** Standard GST % (e.g. a number as text) used to suggest CGST+SGST / IGST on new invoices. Empty
+   * until an admin sets it — never hardcoded. See lib/taxRegime.ts. */
+  defaultGstRate?: string;
   /** Work-category list for projects, one per line (empty = built-in list). */
   workCategories?: string;
   /** AI Agent redesign (see chat) — the assistant's display name shown in

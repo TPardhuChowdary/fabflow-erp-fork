@@ -89,6 +89,7 @@ import {
   deleteInvoiceRemote,
   updateInvoiceRemote,
 } from "../lib/invoicesApi";
+import { suggestTax, taxWarnings } from "../lib/taxRegime";
 import {
   generateDocumentFilename,
   getCustomerVisibleName,
@@ -121,8 +122,10 @@ const emptyForm = (hsn = "") => ({
   projectId: "",
   dcId: "",
   lineItems: [newItem(hsn)],
-  cgstRate: 9,
-  sgstRate: 9,
+  // No rate is assumed: a new invoice starts with none and the suggestion below fills it from
+  // the supplier/place-of-supply states and the standard rate set in Settings (lib/taxRegime.ts).
+  cgstRate: 0,
+  sgstRate: 0,
   igstRate: 0,
   invoiceDate: todayStr(),
   dueDate: "",
@@ -136,6 +139,11 @@ const emptyForm = (hsn = "") => ({
   buyerAddress: "",
   buyerStateName: "",
   buyerStateCode: "",
+  placeOfSupplyStateCode: "",
+  /** UI only: true while the rates are still the automatic suggestion (a manual edit turns it off). */
+  taxAuto: false,
+  /** UI only: where a converted quotation's tax came from, for the notice under the rates. */
+  taxSource: "" as "" | "quotation" | "suggested" | "none",
   reminderEnabled: true,
   reminderIntervalDays: 5,
   reminderFrequencyDays: 5,
@@ -409,6 +417,27 @@ export function Invoices({
   const igstAmt = Math.round((subtotal * form.igstRate) / 100);
   const total = subtotal + cgstAmt + sgstAmt + igstAmt;
 
+  // Plain-language tax flags under the rates: where a converted quotation's tax came from, plus any
+  // mismatch between the rates and the supplier / place-of-supply states. Warnings only; nothing blocks Save.
+  const taxNotes = [
+    ...(form.taxSource === "suggested"
+      ? [
+          "The quotation carried no tax, so these rates were suggested from your state, the place of supply and the standard rate in Settings. Check them before saving.",
+        ]
+      : form.taxSource === "none"
+        ? ["The quotation carried no tax. Enter the rates before saving."]
+        : []),
+    ...taxWarnings(
+      {
+        cgstRate: form.cgstRate,
+        sgstRate: form.sgstRate,
+        igstRate: form.igstRate,
+      },
+      settings,
+      form,
+    ),
+  ];
+
   // Terms & Conditions fix — a new invoice starts from the company's current
   // default (one-time snapshot, same openNew() pattern CompanyPOs.tsx already
   // uses for termsAndConditions/companyPOTerms). Never re-read after this; the
@@ -417,6 +446,7 @@ export function Invoices({
   const openNewInvoice = () => {
     setForm({
       ...emptyForm(resolveHsn(null, settings)),
+      taxAuto: true,
       invoiceNumber: previewInvNo(),
       termsAndConditions: effectiveInvoiceTerms("", settings.companyTerms),
     });
@@ -470,10 +500,17 @@ export function Invoices({
             projectId: li.projectId,
           }))
         : undefined;
-    const seeded = quotationDraftFields(qt);
     setForm((p) => {
       const custId = p.customerId || qt.customerId || p.customerId;
       const cust = (customers || []).find((c) => c.id === custId);
+      const seeded = quotationDraftFields(qt, {
+        settings,
+        place: {
+          placeOfSupplyStateCode: p.placeOfSupplyStateCode,
+          buyerStateCode: cust?.stateCode || p.buyerStateCode,
+          buyerGstin: cust?.gstin || p.buyerGstin,
+        },
+      });
       return {
         ...p,
         purchaseOrders:
@@ -486,6 +523,8 @@ export function Invoices({
         cgstRate: seeded.cgstRate,
         sgstRate: seeded.sgstRate,
         igstRate: seeded.igstRate,
+        taxAuto: false,
+        taxSource: seeded.taxSource,
         notes: p.notes || seeded.notes,
         deliveryDestination: p.deliveryDestination || cust?.address || "",
         buyerGstin: cust?.gstin || p.buyerGstin,
@@ -502,8 +541,8 @@ export function Invoices({
       projectId: inv.projectId ?? "",
       dcId: inv.dcId ?? "",
       lineItems: inv.lineItems ?? [newItem()],
-      cgstRate: inv.cgstRate ?? 9,
-      sgstRate: inv.sgstRate ?? 9,
+      cgstRate: inv.cgstRate ?? 0,
+      sgstRate: inv.sgstRate ?? 0,
       igstRate: inv.igstRate ?? 0,
       invoiceDate: inv.invoiceDate ?? "",
       dueDate: inv.dueDate ?? "",
@@ -536,6 +575,9 @@ export function Invoices({
       buyerAddress: inv.buyerAddress ?? "",
       buyerStateName: inv.buyerStateName ?? "",
       buyerStateCode: inv.buyerStateCode ?? "",
+      placeOfSupplyStateCode: inv.placeOfSupplyStateCode ?? "",
+      taxAuto: false,
+      taxSource: "",
       reminderEnabled: inv.reminderEnabled ?? true,
       reminderIntervalDays: inv.reminderIntervalDays ?? 5,
       reminderFrequencyDays: (inv as any).reminderFrequencyDays ?? 5,
@@ -582,6 +624,37 @@ export function Invoices({
       `Duplicated from ${inv.invNo}. Review the draft, then save to create the new invoice.`,
     );
   };
+
+  // A NEW invoice's rates follow the suggestion (supplier state vs place of supply, standard rate from
+  // Settings) until the user edits a rate. Never touches an invoice being edited, a Duplicate, or a quotation draft.
+  const { companyStateCode, companyGstin, defaultGstRate } = settings;
+  const { taxAuto, placeOfSupplyStateCode, buyerStateCode, buyerGstin } = form;
+  useEffect(() => {
+    if (!open || editingInvoice || !taxAuto) return;
+    // No suggestion possible (unknown state / no standard rate) -> back to 0, so a rate suggested for
+    // an earlier customer never lingers; the warning below then says what is missing.
+    const r = suggestTax(
+      { companyStateCode, companyGstin, defaultGstRate },
+      { placeOfSupplyStateCode, buyerStateCode, buyerGstin },
+    ).rates ?? { cgstRate: 0, sgstRate: 0, igstRate: 0 };
+    setForm((f) =>
+      f.cgstRate === r.cgstRate &&
+      f.sgstRate === r.sgstRate &&
+      f.igstRate === r.igstRate
+        ? f
+        : { ...f, ...r },
+    );
+  }, [
+    open,
+    editingInvoice,
+    taxAuto,
+    companyStateCode,
+    companyGstin,
+    defaultGstRate,
+    placeOfSupplyStateCode,
+    buyerStateCode,
+    buyerGstin,
+  ]);
 
   // What the selected quotation still has to bill (new invoices only). The
   // server re-checks on save (create_invoice + the billing trigger); this is for the
@@ -821,6 +894,8 @@ export function Invoices({
           buyerAddress: form.buyerAddress,
           buyerStateName: form.buyerStateName,
           buyerStateCode: form.buyerStateCode,
+          placeOfSupplyStateCode:
+            form.placeOfSupplyStateCode.trim() || undefined,
           invoiceType: form.invoiceType ?? "tax",
           selectedEmail: selectedEmailToSave,
           reminderEnabled: editingInvoice.reminderEnabled,
@@ -897,6 +972,8 @@ export function Invoices({
             buyerAddress: form.buyerAddress,
             buyerStateName: form.buyerStateName,
             buyerStateCode: form.buyerStateCode,
+            placeOfSupplyStateCode:
+              form.placeOfSupplyStateCode.trim() || undefined,
             invoiceType: form.invoiceType ?? "tax",
             selectedEmail: selectedEmailToSave,
             reminderEnabled: (form as any).reminderEnabled ?? true,
@@ -1537,6 +1614,7 @@ export function Invoices({
                         buyerAddress: cust?.address || "",
                         buyerStateName: cust?.stateName || "",
                         buyerStateCode: cust?.stateCode || "",
+                        placeOfSupplyStateCode: "",
                         selectedEmail: cust?.primaryEmail || cust?.email || "",
                       }));
                     }}
@@ -1990,7 +2068,12 @@ export function Invoices({
                       type="number"
                       value={form.cgstRate}
                       onChange={(e) =>
-                        setForm((p) => ({ ...p, cgstRate: +e.target.value }))
+                        setForm((p) => ({
+                          ...p,
+                          cgstRate: +e.target.value,
+                          taxAuto: false,
+                          taxSource: "",
+                        }))
                       }
                     />
                   </div>
@@ -2002,7 +2085,12 @@ export function Invoices({
                       type="number"
                       value={form.sgstRate}
                       onChange={(e) =>
-                        setForm((p) => ({ ...p, sgstRate: +e.target.value }))
+                        setForm((p) => ({
+                          ...p,
+                          sgstRate: +e.target.value,
+                          taxAuto: false,
+                          taxSource: "",
+                        }))
                       }
                     />
                   </div>
@@ -2014,11 +2102,52 @@ export function Invoices({
                       type="number"
                       value={form.igstRate}
                       onChange={(e) =>
-                        setForm((p) => ({ ...p, igstRate: +e.target.value }))
+                        setForm((p) => ({
+                          ...p,
+                          igstRate: +e.target.value,
+                          taxAuto: false,
+                          taxSource: "",
+                        }))
                       }
                     />
                   </div>
                 </div>
+                <div>
+                  <Label
+                    className="text-[10px]"
+                    htmlFor="invoice-place-of-supply"
+                  >
+                    Place of supply (state code)
+                  </Label>
+                  <Input
+                    id="invoice-place-of-supply"
+                    data-ocid="invoices.form.placeOfSupply.input"
+                    className="h-7 w-28 text-xs mt-0.5"
+                    inputMode="numeric"
+                    maxLength={2}
+                    placeholder={form.buyerStateCode || "customer's state"}
+                    value={form.placeOfSupplyStateCode}
+                    onChange={(e) =>
+                      setForm((p) => ({
+                        ...p,
+                        placeOfSupplyStateCode: e.target.value.replace(
+                          /\D/g,
+                          "",
+                        ),
+                      }))
+                    }
+                  />
+                </div>
+                {taxNotes.length > 0 && (
+                  <ul
+                    className="basis-full text-xs text-amber-700 dark:text-amber-400 list-disc pl-4 space-y-0.5"
+                    data-ocid="invoices.form.tax_warnings"
+                  >
+                    {taxNotes.map((w) => (
+                      <li key={w}>{w}</li>
+                    ))}
+                  </ul>
+                )}
                 <div className="ml-auto text-right text-sm space-y-0.5">
                   <div className="text-muted-foreground">
                     Subtotal: {fmt(subtotal)}

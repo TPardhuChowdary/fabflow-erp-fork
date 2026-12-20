@@ -92,6 +92,7 @@ export type CompanyProfileSettings = Pick<
   | "companyPOTerms"
   | "termsLibrary"
   | "defaultHsn"
+  | "defaultGstRate"
   | "workCategories"
 >;
 

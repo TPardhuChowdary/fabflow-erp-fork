@@ -140,6 +140,7 @@ import {
   setUserActive,
   setUserRole,
 } from "../lib/settingsUsersApi";
+import { configuredGstRate } from "../lib/taxRegime";
 import { canEdit, canView, hasPermission } from "../permissions";
 import { getModulesByCategory } from "../permissions";
 import { useStore } from "../store";
@@ -356,6 +357,7 @@ export function Settings() {
     companyPOTerms: settings.companyPOTerms || "",
     termsLibrary: settings.termsLibrary || "",
     defaultHsn: settings.defaultHsn || "",
+    defaultGstRate: settings.defaultGstRate || "",
     workCategories: settings.workCategories || "",
   });
 
@@ -393,6 +395,7 @@ export function Settings() {
       companyPOTerms: settings.companyPOTerms || "",
       termsLibrary: settings.termsLibrary || "",
       defaultHsn: settings.defaultHsn || "",
+      defaultGstRate: settings.defaultGstRate || "",
       workCategories: settings.workCategories || "",
     });
   }, [settingsHydrationStatus]);
@@ -477,9 +480,22 @@ export function Settings() {
       toast.error("You do not have permission to edit company settings.");
       return;
     }
+    const rate = companyForm.defaultGstRate.trim();
+    if (
+      rate !== "" &&
+      configuredGstRate({ defaultGstRate: rate }) === undefined
+    ) {
+      toast.error(
+        "Standard GST rate must be a percentage above 0 and up to 100, or left blank.",
+      );
+      return;
+    }
     setSavingCompany(true);
     try {
-      const result = await updateCompanySettingsRemote(companyForm);
+      const result = await updateCompanySettingsRemote({
+        ...companyForm,
+        defaultGstRate: rate,
+      });
       if (result.status !== "success") {
         toast.error(
           result.status === "denied"
@@ -868,6 +884,29 @@ export function Settings() {
                 setCompanyForm((p) => ({ ...p, defaultHsn: e.target.value }))
               }
               data-ocid="settings.defaultHsn.input"
+            />
+          </div>
+          <div>
+            <Label className="text-xs" htmlFor="settings-default-gst-rate">
+              Standard GST rate % (used to suggest CGST + SGST for same-state
+              supplies and IGST for other-state supplies on new invoices; every
+              invoice can still be edited). Leave blank until your tax adviser
+              confirms the rate.
+            </Label>
+            <Input
+              id="settings-default-gst-rate"
+              className="mt-1 text-sm max-w-xs"
+              inputMode="decimal"
+              placeholder="e.g. total GST %"
+              maxLength={6}
+              value={companyForm.defaultGstRate}
+              onChange={(e) =>
+                setCompanyForm((p) => ({
+                  ...p,
+                  defaultGstRate: e.target.value,
+                }))
+              }
+              data-ocid="settings.defaultGstRate.input"
             />
           </div>
           <div>

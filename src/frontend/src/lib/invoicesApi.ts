@@ -106,6 +106,7 @@ function toInvoiceFields(v: InvoiceWritable) {
     buyer_address: v.buyerAddress || null,
     buyer_state_name: v.buyerStateName || null,
     buyer_state_code: v.buyerStateCode || null,
+    place_of_supply_state_code: v.placeOfSupplyStateCode?.trim() || null,
     invoice_type: v.invoiceType ?? "tax",
     reminder_enabled: v.reminderEnabled ?? true,
     reminder_interval_days: v.reminderIntervalDays ?? 5,

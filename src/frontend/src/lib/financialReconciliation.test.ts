@@ -123,8 +123,11 @@ const run = async () => {
     customers: [{ id: "C1", name: "Test Customer" } as any],
     projects: [project("P1"), project("P2")],
     quotations: [],
+    invoicesHydration: { status: "success" },
   } as any);
   const ctx = { currentUser: { role: "admin" } } as any;
+  q.invoiceSource.refresh = async () => true; // no server in this run: the store set by each case IS the "server"
+  q.invoiceSource.count = async () => null;
   const book = [A, B, C, D];
 
   // ---- the book, by hand: gross 18,880 - received 11,800 = 7,080 owed (A 5,900 + D 1,180)
@@ -245,7 +248,37 @@ const run = async () => {
   const noInv = (await q.getProjectProfitability.execute({ projectId: "P1" }, {
     currentUser: { role: "viewer", permissions: {} },
   } as any)) as any;
-  eq("agent without invoices.view sees no revenue", noInv.data.totalRevenue, 0);
+  eq(
+    "agent profit for a user WITHOUT invoices.view is refused (no revenue 0, no cost-only 'loss')",
+    [noInv.ok, noInv.data, /invoices\.view/.test(noInv.message)],
+    [false, undefined, true],
+  );
+  const withInv = (await q.getProjectProfitability.execute(
+    { projectId: "P1" },
+    {
+      currentUser: { role: "viewer", permissions: { "invoices.view": true } },
+    } as any,
+  )) as any;
+  eq(
+    "...while a viewer who may see invoices gets the same revenue as an admin",
+    withInv.data.totalRevenue,
+    p1.taxable,
+  );
+  useStore.setState({
+    invoicesHydration: { status: "error", error: "net" },
+  } as any);
+  q.invoiceSource.refresh = async () => false;
+  const brokenProfit = (await q.getProjectProfitability.execute(
+    { projectId: "P1" },
+    ctx,
+  )) as any;
+  eq(
+    "profit with the invoices not loaded is refused, never a zero-revenue loss",
+    [brokenProfit.ok, brokenProfit.data],
+    [false, undefined],
+  );
+  q.invoiceSource.refresh = async () => true;
+  useStore.setState({ invoicesHydration: { status: "success" } } as any);
 
   const overview = (await q.getCustomerOverview.execute(
     { customerId: "C1" },
@@ -585,14 +618,54 @@ const run = async () => {
     false,
   );
   eq(
-    "server has 5, store has 4, reload cannot fix it: refuses and says 4 of 5",
+    "server has 5, store has 4, the re-read does not bring the 5th: refuses and says 4 of 5",
     await guard(
       okBook,
       async () => 5,
-      async () => false,
+      async () => true,
     ).then((r) => [r.ok, /4 of 5/.test(r.message)]),
     [false, true],
   );
+  eq(
+    "the re-read itself fails: refuses, says it could not re-read, returns no invoices",
+    await guard(
+      okBook,
+      async () => 4,
+      async () => false,
+    ).then((r) => [r.ok, /could not be re-read/.test(r.message), r.invoices]),
+    [false, true, undefined],
+  );
+  // an equal COUNT proves nothing about edits: the guard always re-reads, and uses what it read
+  let reads = 0;
+  const A2 = { ...A, paidAmount: (A.paidAmount ?? 0) + 777 };
+  const editedElsewhere = await guard(
+    okBook,
+    async () => 4,
+    async () => {
+      reads++;
+      useStore.setState({ invoices: [A2, B, C, D] } as any);
+      return true;
+    },
+  );
+  eq(
+    "same count, one invoice edited (payment recorded) since the last load: the fresh copy is returned",
+    [
+      editedElsewhere.ok,
+      reads,
+      editedElsewhere.invoices.find((i: any) => i.id === A.id).paidAmount,
+    ],
+    [true, 1, (A.paidAmount ?? 0) + 777],
+  );
+  let reads2 = 0;
+  await guard(
+    okBook,
+    async () => 4,
+    async () => {
+      reads2++;
+      return true;
+    },
+  );
+  eq("a clean check re-reads exactly once (no loop)", reads2, 1);
   eq(
     "duplicate ids in the store: refuses",
     await guard(

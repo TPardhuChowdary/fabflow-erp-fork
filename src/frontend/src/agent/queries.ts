@@ -3205,19 +3205,28 @@ export const getProjectProfitability: AgentQuery<
     },
     required: ["projectId"],
   },
-  execute: ({ projectId }, ctx) => {
-    const s = useStore.getState();
-    const project = s.projects.find((p) => p.id === projectId);
+  execute: async ({ projectId }, ctx) => {
+    const project = useStore
+      .getState()
+      .projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, message: "Project not found." };
     const caveats: string[] = [];
 
-    const canSeeInvoices = hasPermission(ctx.currentUser, "invoices.view");
-    if (!canSeeInvoices) caveats.push("Revenue excluded (no invoices.view).");
+    // Profit is revenue minus cost. Without invoice access revenue is unknown, not zero, so the costs
+    // alone must never be presented as a loss.
+    if (!hasPermission(ctx.currentUser, "invoices.view"))
+      return {
+        ok: false,
+        message:
+          "Profit can't be shown to this account: it needs the project's invoiced revenue, and invoices.view is not granted. Nothing was estimated.",
+      };
+    const loaded = await ensureInvoicesComplete();
+    if (!loaded.ok) return { ok: false, message: loaded.message };
+    const s = useStore.getState();
     // Same figures as the Profit & Costing tab (lib/invoiceFinancials.ts):
     // profitability is measured on revenue EXCLUDING GST.
-    const totalRevenue = canSeeInvoices
-      ? projectFinancials(s.invoices, projectId).totals.taxable
-      : 0;
+    const totalRevenue = projectFinancials(loaded.invoices, projectId).totals
+      .taxable;
 
     const materialCost = s.materialUsages
       .filter((u) => u.projectId === projectId)
@@ -3388,32 +3397,43 @@ async function refreshInvoices(): Promise<boolean> {
   return true;
 }
 
+/** Where the financial tools read the server from; an object only so a test can run without one. */
+export const invoiceSource = {
+  count: serverInvoiceCount,
+  refresh: refreshInvoices,
+};
+
 export type InvoicesCheck =
   | { ok: true; verified: boolean; invoices: Invoice[] }
   | { ok: false; message: string };
 
-/** The invoices, only when the whole set is loaded: hydration succeeded, no id repeats, and the
- * count matches the server (one re-load is attempted on a mismatch, e.g. invoices added elsewhere). */
+/** The invoices, read fresh from the server and only when the whole set arrived: hydration succeeded,
+ * no id repeats, and the count matches the server. The re-read is unconditional: an equal count says
+ * nothing about an existing invoice (or the payments on it) having been edited since the last load, so
+ * a loaded copy is never trusted for a financial figure. */
 export async function ensureInvoicesComplete(
-  count: () => Promise<number | null> = serverInvoiceCount,
-  refresh: () => Promise<boolean> = refreshInvoices,
+  count: () => Promise<number | null> = () => invoiceSource.count(),
+  refresh: () => Promise<boolean> = () => invoiceSource.refresh(),
 ): Promise<InvoicesCheck> {
   const state = () => {
     const s = useStore.getState();
     const dup = new Set(s.invoices.map((i) => i.id)).size !== s.invoices.length;
     return { s, dup };
   };
+  const reread = await refresh();
   const { invoicesHydration: h } = useStore.getState();
-  if (h.status !== "success") {
+  if (!reread || h.status !== "success") {
     const why =
       h.status === "error"
         ? `loading them failed (${h.error ?? "unknown error"})`
         : h.status === "unauthenticated"
           ? "you are signed out"
-          : "they have not finished loading yet";
+          : h.status === "success"
+            ? "they could not be re-read from the server just now"
+            : "they have not finished loading yet";
     return {
       ok: false,
-      message: `I can't give a financial figure yet: the invoices are not loaded - ${why}. Nothing was estimated; try again in a moment.`,
+      message: `I can't give a financial figure yet: the invoices are not up to date - ${why}. Nothing was estimated; try again in a moment.`,
     };
   }
   let { s, dup } = state();

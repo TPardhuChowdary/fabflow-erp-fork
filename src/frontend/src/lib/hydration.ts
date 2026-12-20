@@ -1022,6 +1022,7 @@ export async function hydrateCustomers(): Promise<HydrationResult<Customer[]>> {
       .from("customers")
       .select(CUSTOMER_COLUMNS)
       .order("name")
+      .order("id") // unique tie-breaker: ties on the sort key can skip/duplicate rows across pages
       .range(from, to),
   );
 
@@ -1593,6 +1594,7 @@ export async function hydrateProjects(): Promise<HydrationResult<Project[]>> {
       .from("projects")
       .select(PROJECT_COLUMNS)
       .order("created_at")
+      .order("id") // unique tie-breaker (see hydrateCustomers)
       .range(from, to),
   );
 
@@ -3507,6 +3509,7 @@ export async function hydrateInvoices(): Promise<HydrationResult<Invoice[]>> {
         `${INVOICE_COLUMNS}, invoice_items(${INVOICE_ITEM_COLUMNS}), invoice_purchase_orders(${INVOICE_PO_COLUMNS})`,
       )
       .order("created_at")
+      .order("id") // unique tie-breaker: many invoices can share one created_at (bulk import)
       .range(from, to),
   );
   if (error) return { status: "error", error: error.message };
@@ -3554,6 +3557,7 @@ export async function hydratePayments(): Promise<HydrationResult<Payment[]>> {
       .from("payments")
       .select(PAYMENT_COLUMNS)
       .order("created_at")
+      .order("id") // unique tie-breaker (see hydrateInvoices)
       .range(from, to),
   );
   if (error) return { status: "error", error: error.message };

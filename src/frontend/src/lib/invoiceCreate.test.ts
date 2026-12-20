@@ -64,10 +64,121 @@ has(
     /computeNextInvNumber\(freshNumbers\)/.test(create),
 );
 const agent = src("../agent/actions.ts");
+const agentCreate = agent.slice(
+  agent.indexOf("export const createInvoice: AgentAction"),
+  agent.indexOf("export const createQuotation: AgentAction"),
+);
 has(
-  "the AI Agent call site is unchanged (passes no options, keeps its own number)",
-  /createInvoiceRemote\(\{\s*invNo,/.test(agent) &&
-    !/allocateNumber/.test(agent),
+  "the AI Agent lets create_invoice allocate the number (allocateNumber: true)",
+  /\{\s*allocateNumber:\s*true\s*\}/.test(agentCreate),
+);
+has(
+  "the AI Agent keeps no private number counter, pre-allocation or browser-year number",
+  !/function computeNextInvNumber/.test(agent) &&
+    !/allocateDocumentNumber\(\s*"INV"/.test(agent) &&
+    !/getFullYear/.test(agentCreate),
+);
+has(
+  "the AI Agent defaults the invoice date to the IST business date and rejects invalid dates",
+  /invoiceDate = \(p\.invoiceDate as string\) \|\| todayIST\(\)/.test(
+    agentCreate,
+  ) &&
+    /isIsoDate\(v\)/.test(agentCreate) &&
+    !/invoiceDate: \(p\.invoiceDate as string\) \|\| ""/.test(agentCreate),
+);
+has(
+  "the AI Agent adds payment-term days on the calendar (UTC), not in browser local time",
+  /setUTCDate\(d\.getUTCDate\(\) \+ days\)/.test(agentCreate) &&
+    !/\.setDate\(/.test(agentCreate),
+);
+
+// ---- an invoice with no GST at all is never created by accident
+const form = src("../pages/Invoices.tsx");
+const save = form.slice(
+  form.indexOf("const handleSave = async"),
+  form.indexOf("const handleSave = async") + 2400,
+);
+has(
+  "the invoice form asks before saving a NEW invoice with no GST (not when editing, not for proforma)",
+  /!editingInvoice\s*&&\s*form\.invoiceType !== "proforma"\s*&&\s*subtotal > 0\s*&&\s*basis\.needsConfirmation\s*&&\s*!confirmedZeroTax/.test(
+    save,
+  ) && /setZeroTaxPrompt\(basis\.text\)/.test(save),
+);
+has(
+  "the confirmation saves again with the answer, and any rate edit withdraws it",
+  /handleSave\(true\)/.test(form) &&
+    (form.match(/zeroTaxConfirmed: false/g) ?? []).length >= 6,
+);
+has(
+  "the form shows where the tax came from",
+  /data-ocid="invoices\.form\.tax_basis"/.test(form),
+);
+has(
+  "the AI Agent refuses invalid GST splits and zero GST that the user has not confirmed",
+  /regime === "mixed"/.test(agentCreate) &&
+    /cgstRate !== sgstRate/.test(agentCreate) &&
+    /regime === "none" && subtotal > 0 && !p\.confirmZeroTax/.test(
+      agentCreate,
+    ) &&
+    /confirmZeroTax: p\.confirmZeroTax === true/.test(agentCreate),
+);
+has(
+  "the DC conversion dialog still refuses a tax invoice when the rates cannot be chosen",
+  /invoiceType === "tax" && !tax\.rates/.test(
+    src("../components/ConversionDialogs.tsx"),
+  ),
+);
+
+// ---- every way an invoice gets created goes through the one numbering authority
+import { readdirSync, statSync } from "node:fs";
+const walk = (d: string): string[] =>
+  readdirSync(d).flatMap((n) => {
+    const f = `${d}/${n}`;
+    return statSync(f).isDirectory()
+      ? n === "node_modules"
+        ? []
+        : walk(f)
+      : /\.tsx?$/.test(n) && !/\.test\.tsx?$/.test(n)
+        ? [f]
+        : [];
+  });
+const root = resolve(new URL(".", import.meta.url).pathname, "..");
+const files = walk(root).map(
+  (f) => [f.slice(root.length + 1), readFileSync(f, "utf8")] as const,
+);
+const usedIn = (re: RegExp) =>
+  files
+    .filter(([, t]) => re.test(t))
+    .map(([f]) => f)
+    .sort();
+has(
+  "createInvoiceRemote (defined in invoicesApi) is called only by the invoice form and the AI Agent",
+  JSON.stringify(usedIn(/createInvoiceRemote\(\s*[{\w]/)) ===
+    JSON.stringify([
+      "agent/actions.ts",
+      "lib/invoicesApi.ts",
+      "pages/Invoices.tsx",
+    ]),
+);
+has(
+  "the only code that calls the create_invoice RPC is createInvoiceRemote",
+  JSON.stringify(usedIn(/rpc\(\s*"create_invoice"/)) ===
+    JSON.stringify(["lib/invoicesApi.ts"]),
+);
+has(
+  "the only code that inserts into invoices from the browser is none (RPCs only)",
+  usedIn(/from\(\s*"invoices"\s*\)\s*\.insert/).length === 0,
+);
+has(
+  "the DC and quotation conversions are server functions that allocate the number themselves",
+  JSON.stringify(usedIn(/rpc\(\s*"convert_(dc|quotation)_to_invoice"/)) ===
+    JSON.stringify(["lib/documentConversionApi.ts"]),
+);
+has(
+  "the invoice form requests a server number whenever the user left the suggestion alone",
+  /\{\s*allocateNumber:\s*usingAutoNumber,\s*quotationLink\s*\}/.test(
+    src("../pages/Invoices.tsx"),
+  ),
 );
 
 // ---- migrations

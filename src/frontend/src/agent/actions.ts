@@ -47,10 +47,11 @@ import {
   createExpenseFloatRemote,
   createPettyExpenseRemote,
 } from "@/lib/expenseFloatsApi";
+import { isIsoDate } from "@/lib/financialSummary";
 import { hydrateBomRequisitions } from "@/lib/hydration";
 import { createInventoryPurchaseRemote } from "@/lib/inventoryPurchasesApi";
 import { createInventoryUsageRemote } from "@/lib/inventoryUsagesApi";
-import { createInvoiceRemote } from "@/lib/invoicesApi";
+import { computeNextInvNumber, createInvoiceRemote } from "@/lib/invoicesApi";
 import {
   createBillableServiceRemote,
   createServiceUsageRemote,
@@ -84,7 +85,7 @@ import {
 } from "@/lib/quotationsApi";
 import { createScrapRecordRemote } from "@/lib/scrapApi";
 import { getSupabase } from "@/lib/supabaseClient";
-import { suggestTax } from "@/lib/taxRegime";
+import { rateRegime, suggestTax, taxWarnings } from "@/lib/taxRegime";
 import {
   createTenderRemote,
   createTenderRequirementRemote,
@@ -2291,26 +2292,6 @@ export const createDeliveryChallan: AgentAction = {
   },
 };
 
-// Same DC-YYYY-NNN-shaped preview as computeNextDcNumber/
-// computeNextProjectNumber, but for invoices — mirrors Invoices.tsx's own
-// previewInvNo() exactly (INV-{year}-{max+1}, padded 3). Deliberately kept
-// local to actions.ts rather than added to invoicesApi.ts (Phase D's
-// explicit scope excludes touching that file) — a pure calculation over
-// supplied existing numbers, never a local counter. inv_no carries no DB
-// unique constraint (same unresolved state dc_no was in before Phase
-// C.1 — flagged, not fixed here; see Phase D final report) — this is
-// only ever a candidate the Agent proposes, never authoritative; the
-// actual persisted value always comes back from createInvoiceRemote.
-function computeNextInvNumber(existingInvNumbers: string[]): string {
-  const year = new Date().getFullYear();
-  const nums = existingInvNumbers.map((n) => {
-    const m = (n || "").match(/INV-\d{4}-(\d+)/);
-    return m ? Number.parseInt(m[1], 10) : 0;
-  });
-  const next = nums.length > 0 ? Math.max(...nums) + 1 : 1;
-  return `INV-${year}-${String(next).padStart(3, "0")}`;
-}
-
 // ── createInvoice (Phase D) ──────────────────────────────────────────────
 //
 // Fresh audit before writing this (re-verified against the actual
@@ -2334,13 +2315,16 @@ function computeNextInvNumber(existingInvNumbers: string[]): string {
 //     when that is impossible the action refuses and asks for the rates —
 //     it never assumes 9/9/0. Any rate the caller does give is used as is
 //     (the others count as 0).
-//   - dueDate, when not supplied, is derived from invoiceDate +
-//     parseInt(paymentTerms) days — mirrors Invoices.tsx's
-//     resolvedDueDate exactly.
-//   - invNo is a soft, unenforced preview (computeNextInvNumber above),
-//     duplicate-checked against currently-hydrated invoices before
-//     submit — same soft-guard shape as Invoices.tsx's own previewInvNo()
-//     + duplicate check. No DB constraint exists to retry against.
+//   - invoiceDate defaults to today's IST business date (todayIST) and a date the
+//     caller gives must be a real calendar date, else the action refuses (no silent
+//     rolling of 2026-02-30 into March). dueDate, when not supplied, is invoiceDate +
+//     parseInt(paymentTerms) days, added on the calendar (UTC arithmetic) so it does not
+//     depend on the browser's time zone or daylight saving.
+//   - the invoice number is allocated by the database inside the create
+//     transaction (allocateNumber: true -> create_invoice -> allocate_document_number),
+//     exactly like the invoice form's auto number: one number per saved invoice, none
+//     consumed by a refused save, the central counter stays the single authority, and the
+//     year is the IST year. invNo below is only a placeholder the server overwrites.
 //   - total_amount/subtotal/tax amounts sent on the initial insert are
 //     never trusted afterward — createInvoiceRemote's own contract
 //     re-fetches the full row once items are inserted (trigger-owned),
@@ -2382,7 +2366,8 @@ export const createInvoice: AgentAction = {
       },
       invoiceDate: {
         type: "string",
-        description: "Invoice date (YYYY-MM-DD), optional — defaults to today.",
+        description:
+          "Invoice date (YYYY-MM-DD), optional — defaults to today's date in India (IST). An invalid date is refused.",
       },
       dueDate: {
         type: "string",
@@ -2406,6 +2391,11 @@ export const createInvoice: AgentAction = {
       igstRate: {
         type: "number",
         description: "IGST %, optional (see cgstRate).",
+      },
+      confirmZeroTax: {
+        type: "boolean",
+        description:
+          "Set true ONLY when the user has explicitly confirmed this supply carries no GST (zero-rated or exempt) and every rate is 0. Never set it on your own.",
       },
     },
     required: ["customerId", "lineItemsJson"],
@@ -2446,18 +2436,26 @@ export const createInvoice: AgentAction = {
       );
     }
     for (const it of lineItems) it.amount = it.qty * it.rate;
+    for (const k of ["invoiceDate", "dueDate"] as const) {
+      const v = p[k] == null ? "" : String(p[k]).trim();
+      if (v && !isIsoDate(v))
+        throw new Error(
+          `"${k}" must be a real calendar date as YYYY-MM-DD (got "${v}").`,
+        );
+    }
     return {
       customerId: required(p, "customerId"),
       projectId: (p.projectId as string) || "",
       dcId: (p.dcId as string) || "",
       lineItems,
-      invoiceDate: (p.invoiceDate as string) || "",
-      dueDate: (p.dueDate as string) || "",
+      invoiceDate: p.invoiceDate == null ? "" : String(p.invoiceDate).trim(),
+      dueDate: p.dueDate == null ? "" : String(p.dueDate).trim(),
       paymentTerms: (p.paymentTerms as string) || "30 days",
       // undefined = not given; execute() then suggests them (never a fixed default).
       cgstRate: p.cgstRate !== undefined ? Number(p.cgstRate) : undefined,
       sgstRate: p.sgstRate !== undefined ? Number(p.sgstRate) : undefined,
       igstRate: p.igstRate !== undefined ? Number(p.igstRate) : undefined,
+      confirmZeroTax: p.confirmZeroTax === true || p.confirmZeroTax === "true",
     };
   },
   execute: async (p): Promise<AgentActionOutcome> => {
@@ -2535,69 +2533,94 @@ export const createInvoice: AgentAction = {
       }
       ({ cgstRate, sgstRate, igstRate } = sug.rates);
     }
+    // Rates the caller gave are used as given, but never a shape GST does not have, and never "no GST at
+    // all" unless the user said so (the same rule the invoice form asks of a person at Save).
+    const regime = rateRegime({ cgstRate, sgstRate, igstRate });
+    if (regime === "mixed" || (regime === "intra" && cgstRate !== sgstRate)) {
+      return {
+        ok: false,
+        message:
+          "These rates are not a valid GST split: CGST and SGST must be equal, and an invoice carries either CGST+SGST or IGST, not both. Give equal cgstRate and sgstRate for a same-state supply, or igstRate for another state.",
+      };
+    }
+    if (regime === "none" && subtotal > 0 && !p.confirmZeroTax) {
+      return {
+        ok: false,
+        message:
+          "These rates add no GST at all, and I will not assume that. Ask the user whether this supply is zero-rated or exempt; only if they confirm, call createInvoice again with confirmZeroTax true. Otherwise give the rates, or set the state and standard GST rate in Settings.",
+      };
+    }
+    // (a confirmed zero-tax invoice needs no further warning)
+    const taxNote =
+      regime === "none"
+        ? []
+        : taxWarnings({ cgstRate, sgstRate, igstRate }, s.settings, {
+            buyerStateCode: customer.stateCode,
+            buyerGstin: customer.gstin,
+          });
     const cgstAmt = Math.round((subtotal * cgstRate) / 100);
     const sgstAmt = Math.round((subtotal * sgstRate) / 100);
     const igstAmt = Math.round((subtotal * igstRate) / 100);
     const totalAmount = subtotal + cgstAmt + sgstAmt + igstAmt;
 
-    const invoiceDate = (p.invoiceDate as string) || "";
+    const invoiceDate = (p.invoiceDate as string) || todayIST();
     const paymentTerms = p.paymentTerms as string;
     const dueDate =
       (p.dueDate as string) ||
       (() => {
-        const daysMatch = paymentTerms.match(/\d+/);
-        const days = daysMatch ? Number.parseInt(daysMatch[0], 10) : 30;
-        const base = new Date(invoiceDate || todayIST());
-        if (Number.isNaN(base.getTime())) return "";
-        base.setDate(base.getDate() + days);
-        return base.toISOString().split("T")[0];
+        const days = Number.parseInt(
+          paymentTerms.match(/\d+/)?.[0] ?? "30",
+          10,
+        );
+        const d = new Date(`${invoiceDate}T00:00:00Z`);
+        d.setUTCDate(d.getUTCDate() + days);
+        return d.toISOString().slice(0, 10);
       })();
 
+    // Placeholder only: allocateNumber below makes create_invoice replace it with the next
+    // number from the central counter, inside the same transaction as the lines.
     const invNo = computeNextInvNumber(s.invoices.map((inv) => inv.invNo));
-    if (s.invoices.some((inv) => inv.invNo === invNo)) {
-      return {
-        ok: false,
-        message: `Invoice number ${invNo} already exists. Please use a different number.`,
-      };
-    }
 
-    const result = await createInvoiceRemote({
-      invNo,
-      dcId,
-      customerId: p.customerId as string,
-      projectId,
-      lineItems,
-      subtotal,
-      cgstRate,
-      sgstRate,
-      igstRate,
-      cgstAmt,
-      sgstAmt,
-      igstAmt,
-      totalAmount,
-      invoiceDate,
-      dueDate,
-      paymentTerms,
-      status: "Unpaid",
-      paidAmount: 0,
-      deliveryVehicleNo: "",
-      deliveryDestination: "",
-      poNumber: "",
-      poDate: "",
-      buyerGstin: customer.gstin || "",
-      buyerAddress: customer.address || "",
-      buyerStateName: customer.stateName || "",
-      buyerStateCode: customer.stateCode || "",
-      invoiceType: "tax",
-      selectedEmail: customer.primaryEmail || customer.email || "",
-      reminderEnabled: true,
-      reminderIntervalDays: 5,
-      reminderFrequencyDays: 5,
-      nextReminderAt: dueDate || new Date().toISOString(),
-      lastReminderSentAt: null,
-      reminderCount: 0,
-      nextReminderCustomDate: null,
-    });
+    const result = await createInvoiceRemote(
+      {
+        invNo,
+        dcId,
+        customerId: p.customerId as string,
+        projectId,
+        lineItems,
+        subtotal,
+        cgstRate,
+        sgstRate,
+        igstRate,
+        cgstAmt,
+        sgstAmt,
+        igstAmt,
+        totalAmount,
+        invoiceDate,
+        dueDate,
+        paymentTerms,
+        status: "Unpaid",
+        paidAmount: 0,
+        deliveryVehicleNo: "",
+        deliveryDestination: "",
+        poNumber: "",
+        poDate: "",
+        buyerGstin: customer.gstin || "",
+        buyerAddress: customer.address || "",
+        buyerStateName: customer.stateName || "",
+        buyerStateCode: customer.stateCode || "",
+        invoiceType: "tax",
+        selectedEmail: customer.primaryEmail || customer.email || "",
+        reminderEnabled: true,
+        reminderIntervalDays: 5,
+        reminderFrequencyDays: 5,
+        nextReminderAt: dueDate || new Date().toISOString(),
+        lastReminderSentAt: null,
+        reminderCount: 0,
+        nextReminderCustomDate: null,
+      },
+      { allocateNumber: true },
+    );
     if (result.status !== "success" || !result.data) {
       return {
         ok: false,
@@ -2617,7 +2640,7 @@ export const createInvoice: AgentAction = {
 
     return {
       ok: true,
-      message: `Created invoice ${result.data.invNo} for ${customer.name} — ₹${result.data.totalAmount.toLocaleString("en-IN")}, ${lineItems.length} item(s)${dcId ? ", linked to a delivery challan" : ""}.`,
+      message: `Created invoice ${result.data.invNo} for ${customer.name} — ₹${result.data.totalAmount.toLocaleString("en-IN")}, ${lineItems.length} item(s)${dcId ? ", linked to a delivery challan" : ""}.${taxNote.length ? ` Check the GST: ${taxNote.join(" ")}` : ""}`,
       data: { id: result.data.id, invNo: result.data.invNo },
     };
   },

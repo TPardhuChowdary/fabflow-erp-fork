@@ -192,7 +192,8 @@ check(
   "draft opens once per quotation id (ref guard)",
   /draftAppliedFor\.current === draftFromQuotationId/.test(src),
 );
-const saveStart = src.indexOf("const handleSave = async () => {");
+// (handleSave takes an optional "the user confirmed no-GST" argument since the GST safeguard)
+const saveStart = src.search(/const handleSave = async \([^)]*\) => \{/);
 const save = src.slice(saveStart, src.indexOf("const updateStatus", saveStart));
 const iPre = save.indexOf("getQuotationRemainingRemote(selectedQuotationId)");
 const iCreate = save.indexOf("createInvoiceRemote(");

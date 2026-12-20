@@ -117,8 +117,8 @@ export function taxWarnings(r: Rates, s: TaxSettings, p: PlaceInput): string[] {
   if (have === "none") {
     out.push(
       sug.rates === undefined && sug.missing.length
-        ? `No GST is applied, and none could be suggested: ${sug.missing.join(", ")} not set. Enter the rates, or ignore this for an exempt or export supply.`
-        : "No GST is applied. Enter the rates, or ignore this for an exempt or export supply.",
+        ? `No GST is applied, and none could be suggested: ${sug.missing.join(", ")} not set. Enter the rates, or confirm at Save that this is an exempt or export supply.`
+        : "No GST is applied. Enter the rates, or confirm at Save that this is an exempt or export supply.",
     );
   }
   if (have === "intra" || have === "inter") {
@@ -137,4 +137,57 @@ export function taxWarnings(r: Rates, s: TaxSettings, p: PlaceInput): string[] {
     }
   }
   return out;
+}
+
+export type TaxBasisKind =
+  | "suggested"
+  | "quotation"
+  | "manual"
+  | "zero_confirmed"
+  | "zero_not_configured"
+  | "zero_unconfirmed";
+
+/**
+ * Where the tax on a new invoice came from. A tax invoice of no GST is only allowed when someone has
+ * said so: `zero_not_configured` (settings incomplete) and `zero_unconfirmed` (rates are 0 although the
+ * settings are complete) must be confirmed before Save; `zero_confirmed` is that confirmation.
+ */
+export function taxBasis(
+  r: Rates,
+  o: { auto: boolean; fromQuotation: boolean; zeroConfirmed: boolean },
+  s: TaxSettings,
+  p: PlaceInput,
+): { kind: TaxBasisKind; text: string; needsConfirmation: boolean } {
+  if (rateRegime(r) !== "none") {
+    const kind: TaxBasisKind = o.fromQuotation
+      ? "quotation"
+      : o.auto
+        ? "suggested"
+        : "manual";
+    const text = {
+      quotation: "Rates carried over from the quotation.",
+      suggested:
+        "Rates suggested from your state, the place of supply and the standard rate in Settings.",
+      manual: "Rates entered manually.",
+    }[kind as "quotation" | "suggested" | "manual"];
+    return { kind, text, needsConfirmation: false };
+  }
+  if (o.zeroConfirmed)
+    return {
+      kind: "zero_confirmed",
+      text: "No GST: you confirmed this supply is zero-rated or exempt.",
+      needsConfirmation: false,
+    };
+  const { missing } = suggestTax(s, p);
+  return missing.length
+    ? {
+        kind: "zero_not_configured",
+        text: `GST is not configured: ${missing.join(", ")} not set. This invoice would carry no GST.`,
+        needsConfirmation: true,
+      }
+    : {
+        kind: "zero_unconfirmed",
+        text: "GST is 0% although your settings say GST applies here.",
+        needsConfirmation: true,
+      };
 }

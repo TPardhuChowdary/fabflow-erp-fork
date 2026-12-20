@@ -11,6 +11,7 @@ import {
   suggestRegime,
   suggestTax,
   supplierState,
+  taxBasis,
   taxWarnings,
 } from "./taxRegime";
 
@@ -296,6 +297,71 @@ eq(
 
 // ---- nothing in this module assumes a rate
 const here = dirname(fileURLToPath(import.meta.url));
+// ---- where the tax came from, and what must be confirmed before a zero-tax invoice is saved
+{
+  const full = { companyStateCode: "36", defaultGstRate: "12" };
+  const none = { cgstRate: 0, sgstRate: 0, igstRate: 0 };
+  const six = { cgstRate: 6, sgstRate: 6, igstRate: 0 };
+  const flags = (
+    o: Partial<{
+      auto: boolean;
+      fromQuotation: boolean;
+      zeroConfirmed: boolean;
+    }> = {},
+  ) => ({
+    auto: false,
+    fromQuotation: false,
+    zeroConfirmed: false,
+    ...o,
+  });
+  const k = (b: ReturnType<typeof taxBasis>) => [b.kind, b.needsConfirmation];
+  eq(
+    "settings blank + 0 tax = not configured, needs confirmation",
+    k(taxBasis(none, flags(), {}, { buyerStateCode: "36" })),
+    ["zero_not_configured", true],
+  );
+  eq(
+    "the text names what is missing",
+    /not set/.test(taxBasis(none, flags(), {}, { buyerStateCode: "36" }).text),
+    true,
+  );
+  eq(
+    "settings complete but rates typed as 0 = unconfirmed zero",
+    k(taxBasis(none, flags(), full, { buyerStateCode: "36" })),
+    ["zero_unconfirmed", true],
+  );
+  eq(
+    "a confirmed zero no longer blocks",
+    k(taxBasis(none, flags({ zeroConfirmed: true }), {}, {})),
+    ["zero_confirmed", false],
+  );
+  eq(
+    "suggested rates",
+    k(taxBasis(six, flags({ auto: true }), full, { buyerStateCode: "36" })),
+    ["suggested", false],
+  );
+  eq(
+    "quotation's own rates",
+    k(
+      taxBasis(six, flags({ fromQuotation: true }), full, {
+        buyerStateCode: "36",
+      }),
+    ),
+    ["quotation", false],
+  );
+  eq("manual rates", k(taxBasis(six, flags(), {}, {})), ["manual", false]);
+  eq(
+    "manual IGST is manual too",
+    k(taxBasis({ cgstRate: 0, sgstRate: 0, igstRate: 5 }, flags(), {}, {})),
+    ["manual", false],
+  );
+  eq(
+    "customer state missing counts as not configured",
+    k(taxBasis(none, flags(), full, {})),
+    ["zero_not_configured", true],
+  );
+}
+
 const code = readFileSync(join(here, "taxRegime.ts"), "utf8")
   .replace(/\/\/.*$/gm, "")
   .replace(/\/\*[\s\S]*?\*\//g, "")

@@ -89,7 +89,7 @@ import {
   deleteInvoiceRemote,
   updateInvoiceRemote,
 } from "../lib/invoicesApi";
-import { suggestTax, taxWarnings } from "../lib/taxRegime";
+import { suggestTax, taxBasis, taxWarnings } from "../lib/taxRegime";
 import {
   generateDocumentFilename,
   getCustomerVisibleName,
@@ -144,6 +144,8 @@ const emptyForm = (hsn = "") => ({
   taxAuto: false,
   /** UI only: where a converted quotation's tax came from, for the notice under the rates. */
   taxSource: "" as "" | "quotation" | "suggested" | "none",
+  /** UI only: the user confirmed at Save that this invoice carries no GST (zero-rated or exempt). */
+  zeroTaxConfirmed: false,
   reminderEnabled: true,
   reminderIntervalDays: 5,
   reminderFrequencyDays: 5,
@@ -350,6 +352,8 @@ export function Invoices({
     open,
   );
   const [isSaving, setIsSaving] = useState(false);
+  // Text of the 'save without GST?' question while it is open (null = closed).
+  const [zeroTaxPrompt, setZeroTaxPrompt] = useState<string | null>(null);
   const [deleteInvoiceId, setDeleteInvoiceId] = useState<string | null>(null);
   const deleteInvoiceTarget = (invoices || []).find(
     (i) => i.id === deleteInvoiceId,
@@ -418,7 +422,22 @@ export function Invoices({
   const total = subtotal + cgstAmt + sgstAmt + igstAmt;
 
   // Plain-language tax flags under the rates: where a converted quotation's tax came from, plus any
-  // mismatch between the rates and the supplier / place-of-supply states. Warnings only; nothing blocks Save.
+  // mismatch between the rates and the supplier / place-of-supply states. These are warnings; the one thing that
+  // does stop a Save is a NEW tax invoice with no GST at all, until the user confirms it (see handleSave).
+  const basis = taxBasis(
+    {
+      cgstRate: form.cgstRate,
+      sgstRate: form.sgstRate,
+      igstRate: form.igstRate,
+    },
+    {
+      auto: form.taxAuto || form.taxSource === "suggested",
+      fromQuotation: form.taxSource === "quotation",
+      zeroConfirmed: form.zeroTaxConfirmed,
+    },
+    settings,
+    form,
+  );
   const taxNotes = [
     ...(form.taxSource === "suggested"
       ? [
@@ -525,6 +544,7 @@ export function Invoices({
         igstRate: seeded.igstRate,
         taxAuto: false,
         taxSource: seeded.taxSource,
+        zeroTaxConfirmed: false,
         notes: p.notes || seeded.notes,
         deliveryDestination: p.deliveryDestination || cust?.address || "",
         buyerGstin: cust?.gstin || p.buyerGstin,
@@ -578,6 +598,7 @@ export function Invoices({
       placeOfSupplyStateCode: inv.placeOfSupplyStateCode ?? "",
       taxAuto: false,
       taxSource: "",
+      zeroTaxConfirmed: false,
       reminderEnabled: inv.reminderEnabled ?? true,
       reminderIntervalDays: inv.reminderIntervalDays ?? 5,
       reminderFrequencyDays: (inv as any).reminderFrequencyDays ?? 5,
@@ -642,7 +663,7 @@ export function Invoices({
       f.sgstRate === r.sgstRate &&
       f.igstRate === r.igstRate
         ? f
-        : { ...f, ...r },
+        : { ...f, ...r, zeroTaxConfirmed: false },
     );
   }, [
     open,
@@ -686,12 +707,25 @@ export function Invoices({
     applyQuotation(draftFromQuotationId);
   }, [draftFromQuotationId, quotations, pCreate]);
 
-  const handleSave = async () => {
+  const handleSave = async (confirmedZeroTax = false) => {
     if (isSaving) return;
     setIsSaving(true);
     try {
       if (!form.customerId) {
         toast.error("Select customer");
+        setIsSaving(false);
+        return;
+      }
+      // A new tax invoice with no GST at all is saved only when someone says so: unconfigured settings must
+      // not quietly become a zero-tax invoice. Editing an existing invoice keeps whatever it has.
+      if (
+        !editingInvoice &&
+        form.invoiceType !== "proforma" &&
+        subtotal > 0 &&
+        basis.needsConfirmation &&
+        !confirmedZeroTax
+      ) {
+        setZeroTaxPrompt(basis.text);
         setIsSaving(false);
         return;
       }
@@ -2073,6 +2107,7 @@ export function Invoices({
                           cgstRate: +e.target.value,
                           taxAuto: false,
                           taxSource: "",
+                          zeroTaxConfirmed: false,
                         }))
                       }
                     />
@@ -2090,6 +2125,7 @@ export function Invoices({
                           sgstRate: +e.target.value,
                           taxAuto: false,
                           taxSource: "",
+                          zeroTaxConfirmed: false,
                         }))
                       }
                     />
@@ -2107,6 +2143,7 @@ export function Invoices({
                           igstRate: +e.target.value,
                           taxAuto: false,
                           taxSource: "",
+                          zeroTaxConfirmed: false,
                         }))
                       }
                     />
@@ -2138,6 +2175,14 @@ export function Invoices({
                     }
                   />
                 </div>
+                {!editingInvoice && (
+                  <p
+                    className="basis-full text-xs text-muted-foreground"
+                    data-ocid="invoices.form.tax_basis"
+                  >
+                    {basis.text}
+                  </p>
+                )}
                 {taxNotes.length > 0 && (
                   <ul
                     className="basis-full text-xs text-amber-700 dark:text-amber-400 list-disc pl-4 space-y-0.5"
@@ -2236,6 +2281,20 @@ export function Invoices({
           </form>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDeleteDialog
+        open={zeroTaxPrompt !== null}
+        onOpenChange={(o) => !o && setZeroTaxPrompt(null)}
+        title="Save this invoice without GST?"
+        description={`${zeroTaxPrompt ?? ""} Confirm only if this supply is zero-rated or exempt; otherwise go back and enter the rates.`}
+        undoable
+        confirmLabel="Save without GST"
+        onConfirm={() => {
+          setZeroTaxPrompt(null);
+          setForm((f) => ({ ...f, zeroTaxConfirmed: true }));
+          handleSave(true);
+        }}
+      />
 
       <ConfirmDeleteDialog
         open={!!deleteInvoiceId}

@@ -43,6 +43,8 @@ const REFERENCED_TOOLS = [
   "findCustomersWithOverdueBalanceAndActiveQuotation",
   "findAttentionItems",
   "getCustomerLedger",
+  "getFinancialSummary",
+  "listInvoicesByStatus",
 ];
 
 const ALL_TOOL_NAMES = new Set([

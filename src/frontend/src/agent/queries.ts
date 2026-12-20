@@ -27,7 +27,18 @@ import {
   listEmailMessages,
 } from "@/lib/emailMessagesApi";
 import {
+  type GroupBy,
+  type ListStatus,
+  type Period,
+  isIsoDate,
+  listInvoices,
+  periodRange,
+  summariseInvoices,
+} from "@/lib/financialSummary";
+import { hydrateInvoices } from "@/lib/hydration";
+import {
   type Money,
+  UNALLOCATED,
   invoiceMetrics,
   invoiceTotals,
   isOverdueInvoice,
@@ -51,6 +62,7 @@ import { uploadLedgerExport } from "@/lib/ledgerExportRemote";
 import { getCurrentServiceRate } from "@/lib/machineRevenueApi";
 import { touchesProject } from "@/lib/projectCommercial";
 import { computeStageProductionTotals } from "@/lib/stageProductionTotals";
+import { getSupabase, isSupabaseConfigured } from "@/lib/supabaseClient";
 import { hasPermission } from "@/permissions";
 import { computeRequiredQuantityPoints } from "@/qms/lib/quantityInspection";
 import { useQmsStore } from "@/qms/store/useQmsStore";
@@ -62,6 +74,7 @@ import type {
   EmailAttachmentProcessingStatus,
   EmailOperationalAlert,
   Employee,
+  Invoice,
   Project,
 } from "@/types";
 import type { ToolParameterSchema } from "./types";
@@ -3352,6 +3365,446 @@ export const findCustomersWithOverdueBalanceAndActiveQuotation: AgentQuery<
   },
 };
 
+// ── Financial summaries (read-only) ───────────────────────────────────
+// Organisation-wide money in one call, built on lib/financialSummary.ts (which reads the shared
+// lib/invoiceFinancials.ts), so the Agent, Dashboard, Ledger, Project Details and Export Engine use
+// one set of definitions. Invoices are read under RLS like every other screen; before any total is
+// given the guard below proves every invoice is loaded exactly once, and refuses otherwise - a
+// partial sum or a zero from a failed load must never be mistaken for the real figure.
+
+/** Exact count of invoices this session can see on the server (RLS applies); null when it cannot be read. */
+async function serverInvoiceCount(): Promise<number | null> {
+  if (!isSupabaseConfigured) return null;
+  const { count, error } = await getSupabase()
+    .from("invoices")
+    .select("id", { count: "exact", head: true });
+  return error ? null : count;
+}
+
+async function refreshInvoices(): Promise<boolean> {
+  const r = await hydrateInvoices();
+  if (r.status !== "success" || !r.data) return false;
+  useStore.getState().setInvoicesFromServer(r.data);
+  return true;
+}
+
+export type InvoicesCheck =
+  | { ok: true; verified: boolean; invoices: Invoice[] }
+  | { ok: false; message: string };
+
+/** The invoices, only when the whole set is loaded: hydration succeeded, no id repeats, and the
+ * count matches the server (one re-load is attempted on a mismatch, e.g. invoices added elsewhere). */
+export async function ensureInvoicesComplete(
+  count: () => Promise<number | null> = serverInvoiceCount,
+  refresh: () => Promise<boolean> = refreshInvoices,
+): Promise<InvoicesCheck> {
+  const state = () => {
+    const s = useStore.getState();
+    const dup = new Set(s.invoices.map((i) => i.id)).size !== s.invoices.length;
+    return { s, dup };
+  };
+  const { invoicesHydration: h } = useStore.getState();
+  if (h.status !== "success") {
+    const why =
+      h.status === "error"
+        ? `loading them failed (${h.error ?? "unknown error"})`
+        : h.status === "unauthenticated"
+          ? "you are signed out"
+          : "they have not finished loading yet";
+    return {
+      ok: false,
+      message: `I can't give a financial figure yet: the invoices are not loaded - ${why}. Nothing was estimated; try again in a moment.`,
+    };
+  }
+  let { s, dup } = state();
+  let server = await count();
+  if (dup || (server !== null && server !== s.invoices.length)) {
+    if (await refresh()) {
+      ({ s, dup } = state());
+      server = await count();
+    }
+    if (dup || (server !== null && server !== s.invoices.length)) {
+      return {
+        ok: false,
+        message: dup
+          ? "I can't give a financial figure: the loaded invoices contain repeats, so the total could be wrong. Reload FabFlow and ask again."
+          : `I can't give a financial figure: only ${s.invoices.length} of ${server} invoices are loaded, so any total would be incomplete. Reload FabFlow and ask again.`,
+      };
+    }
+  }
+  return { ok: true, verified: server !== null, invoices: s.invoices };
+}
+
+/** Caveats every financial answer carries: an unverified count, and "nothing visible" is not "zero". */
+function loadCaveats(loaded: {
+  verified: boolean;
+  invoices: Invoice[];
+}): string[] {
+  const out: string[] = [];
+  if (!loaded.verified)
+    out.push(
+      "Could not re-check the invoice count with the server; figures use the invoices loaded in this session.",
+    );
+  if (loaded.invoices.length === 0)
+    out.push(
+      "No invoices are visible to your account. That can mean the organisation has none, or that your role may not read them - it is not a confirmed zero.",
+    );
+  return out;
+}
+
+const inr = (n: number) =>
+  `₹${n.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+const PERIODS = [
+  "all",
+  "this_month",
+  "last_month",
+  "this_year",
+  "last_year",
+  "this_fy",
+  "last_fy",
+];
+const GROUPS = ["none", "customer", "project", "month", "status"];
+const MONEY_FIELDS = ["taxable", "gst", "gross", "paid", "outstanding"];
+
+/** Period / explicit dates -> a validated IST date range, or an error message. */
+function resolveRange(p: {
+  period?: string;
+  fromDate?: string;
+  toDate?: string;
+}):
+  | { ok: true; from?: string; to?: string; label: string }
+  | { ok: false; message: string } {
+  const period = p.period ?? "all";
+  if (!PERIODS.includes(period))
+    return {
+      ok: false,
+      message: `period must be one of: ${PERIODS.join(", ")}.`,
+    };
+  if (p.fromDate || p.toDate) {
+    for (const d of [p.fromDate, p.toDate])
+      if (d && !isIsoDate(d))
+        return {
+          ok: false,
+          message: "Dates must be real calendar dates written YYYY-MM-DD.",
+        };
+    if (p.fromDate && p.toDate && p.fromDate > p.toDate)
+      return { ok: false, message: "fromDate is after toDate." };
+    return {
+      ok: true,
+      from: p.fromDate,
+      to: p.toDate,
+      label: `invoice dates ${p.fromDate ?? "the beginning"} to ${p.toDate ?? "today and later"}`,
+    };
+  }
+  const r = periodRange(period as Period);
+  return {
+    ok: true,
+    ...r,
+    label:
+      period === "all"
+        ? "all invoice dates"
+        : `${period.replace("_", " ")} (${r.from} to ${r.to})`,
+  };
+}
+
+const SCOPE_NOTE =
+  "all tax invoices in your organisation that your role can read; proforma invoices are never counted";
+
+export const getFinancialSummary: AgentQuery<
+  {
+    period?: string;
+    fromDate?: string;
+    toDate?: string;
+    customerId?: string;
+    projectId?: string;
+    groupBy?: string;
+    sortBy?: string;
+    topN?: number;
+  },
+  unknown
+> = {
+  name: "getFinancialSummary",
+  description:
+    "Financial summary from the shared invoice figures, in ONE call: taxable revenue (excl. GST), GST invoiced, gross invoiced, received, outstanding (GST included), the Unpaid / PartiallyPaid / Paid split and overdue (open invoices past their IST due date). Covers everything, a period (period = this_month, last_month, this_year, last_year, this_fy, last_fy — India fiscal year Apr-Mar — or an explicit fromDate/toDate, YYYY-MM-DD, on the invoice date), one customer (customerId) or one project's allocated share (projectId). groupBy = customer | project | month | status returns customer-wise, project-wise (includes the Unallocated amount that belongs to no project), monthly or payment-status breakdowns; with sortBy (default outstanding) and topN it answers 'highest outstanding customers'. Proforma invoices are never counted. Report the figures exactly as returned - do not add rows up yourself; if it says the invoices are not fully loaded or a permission is missing, relay that and do not estimate.",
+  permission: "invoices.view",
+  parameters: {
+    type: "object",
+    properties: {
+      period: {
+        type: "string",
+        description:
+          "Optional named period: all (default), this_month, last_month, this_year, last_year, this_fy, last_fy.",
+      },
+      fromDate: {
+        type: "string",
+        description:
+          "Optional start invoice date, YYYY-MM-DD (overrides period).",
+      },
+      toDate: {
+        type: "string",
+        description:
+          "Optional end invoice date, YYYY-MM-DD, inclusive (overrides period).",
+      },
+      customerId: {
+        type: "string",
+        description:
+          "Optional customer id (resolve via searchCustomers first).",
+      },
+      projectId: {
+        type: "string",
+        description:
+          "Optional project id: only that project's share of each invoice.",
+      },
+      groupBy: {
+        type: "string",
+        description:
+          "Optional breakdown: none (default), customer, project, month, status.",
+      },
+      sortBy: {
+        type: "string",
+        description:
+          "For customer/project breakdowns, rank by taxable, gst, gross, paid or outstanding (default outstanding).",
+      },
+      topN: {
+        type: "number",
+        description:
+          "For customer/project breakdowns, how many rows to return (default 10, max 60); the rest are rolled into 'others'.",
+      },
+    },
+    required: [],
+  },
+  execute: async (p, ctx) => {
+    const range = resolveRange(p);
+    if (!range.ok) return { ok: false, message: range.message };
+    const groupBy = (p.groupBy ?? "none") as GroupBy;
+    if (!GROUPS.includes(groupBy))
+      return {
+        ok: false,
+        message: `groupBy must be one of: ${GROUPS.join(", ")}.`,
+      };
+    const sortBy = p.sortBy ?? "outstanding";
+    if (!MONEY_FIELDS.includes(sortBy))
+      return {
+        ok: false,
+        message: `sortBy must be one of: ${MONEY_FIELDS.join(", ")}.`,
+      };
+    const seeCustomers = hasPermission(ctx.currentUser, "customers.view");
+    const seeProjects = hasPermission(ctx.currentUser, "projects.view");
+    if (groupBy === "customer" && !seeCustomers)
+      return {
+        ok: false,
+        message:
+          "Blocked: customer-wise figures need the customers.view permission.",
+      };
+    if ((groupBy === "project" || p.projectId) && !seeProjects)
+      return {
+        ok: false,
+        message:
+          "Blocked: project-wise figures need the projects.view permission.",
+      };
+
+    const loaded = await ensureInvoicesComplete();
+    if (!loaded.ok) return { ok: false, message: loaded.message };
+    const caveats = loadCaveats(loaded);
+    const hidden = [
+      !seeCustomers && "customer",
+      !seeProjects && "project",
+    ].filter(Boolean);
+    if (hidden.length > 0)
+      caveats.push(
+        `These totals cover the whole organisation. Your role cannot see ${hidden.join(" or ")}-wise breakdowns.`,
+      );
+
+    const sum = summariseInvoices(loaded.invoices, {
+      from: range.from,
+      to: range.to,
+      customerId: p.customerId,
+      projectId: p.projectId,
+      groupBy,
+      sortBy: sortBy as keyof Money,
+      topN: p.topN,
+    });
+    if (sum.undatedExcluded > 0)
+      caveats.push(
+        `${sum.undatedExcluded} invoice(s) have no invoice date and are left out of this period.`,
+      );
+
+    const st = useStore.getState();
+    const customer = p.customerId
+      ? st.customers.find((c) => c.id === p.customerId)
+      : undefined;
+    const project = p.projectId
+      ? st.projects.find((x) => x.id === p.projectId)
+      : undefined;
+    if (p.customerId && !customer && seeCustomers)
+      return { ok: false, message: "Customer not found." };
+    if (p.projectId && !project)
+      return { ok: false, message: "Project not found." };
+    const label = (key: string): string => {
+      if (sum.groups?.by === "customer")
+        return st.customers.find((c) => c.id === key)?.name ?? key;
+      if (sum.groups?.by === "project")
+        return key === UNALLOCATED
+          ? "Unallocated (invoice amount no project owns)"
+          : (() => {
+              const pr = st.projects.find((x) => x.id === key);
+              return pr ? orderLabel(pr) : key;
+            })();
+      return key;
+    };
+    const t = sum.totals;
+    const scopeText = [
+      range.label,
+      customer ? `customer ${customer.name}` : null,
+      project ? `project ${orderLabel(project)} (its allocated share)` : null,
+    ]
+      .filter(Boolean)
+      .join(", ");
+    return {
+      ok: true,
+      message: `${scopeText}: ${sum.invoicesCounted} tax invoice(s) - taxable ${inr(t.taxable)} (excl. GST), GST ${inr(t.gst)}, gross ${inr(t.gross)}, received ${inr(t.paid)}, outstanding ${inr(t.outstanding)} (GST included); overdue ${sum.overdue.invoices} invoice(s), ${inr(sum.overdue.outstanding)}.`,
+      data: {
+        scope: {
+          basis: SCOPE_NOTE,
+          period: range.label,
+          asOf: sum.asOf,
+          customer: customer?.name,
+          project: project ? orderLabel(project) : undefined,
+          invoicesVerifiedComplete: loaded.verified,
+        },
+        invoicesCounted: sum.invoicesCounted,
+        proformaExcluded: sum.proformaExcluded,
+        totals: t,
+        byStatus: sum.byStatus,
+        overdue: sum.overdue,
+        groups: sum.groups && {
+          by: sum.groups.by,
+          groupCount: sum.groups.groupCount,
+          rows: sum.groups.rows.map(({ key, ...rest }) => ({
+            label: label(key),
+            ...rest,
+          })),
+          others: sum.groups.others && {
+            label: `Other (${sum.groups.groupCount - sum.groups.rows.length} more)`,
+            ...sum.groups.others,
+          },
+        },
+      },
+      caveats: caveats.length > 0 ? caveats : undefined,
+    };
+  },
+};
+
+const LIST_STATUSES = ["open", "unpaid", "partially_paid", "paid", "overdue"];
+
+export const listInvoicesByStatus: AgentQuery<
+  {
+    status: string;
+    period?: string;
+    fromDate?: string;
+    toDate?: string;
+    customerId?: string;
+    projectId?: string;
+    limit?: number;
+  },
+  unknown
+> = {
+  name: "listInvoicesByStatus",
+  description:
+    "List invoices by payment status: unpaid, partially_paid, paid, open (unpaid + partially paid, i.e. money still owed) or overdue (open and past the IST due date). Optionally for one customer, one project (that project's share) or a period (period / fromDate / toDate on the invoice date, as in getFinancialSummary). Most overdue / largest balance first; the totals cover ALL matching invoices, and `truncated` is true when more than `limit` (default 25, max 50) match. Use this for 'which invoices are unpaid / overdue'; use getFinancialSummary for totals.",
+  permission: "invoices.view",
+  parameters: {
+    type: "object",
+    properties: {
+      status: {
+        type: "string",
+        description: "unpaid, partially_paid, paid, open or overdue.",
+      },
+      period: {
+        type: "string",
+        description: "Optional named period (see getFinancialSummary).",
+      },
+      fromDate: {
+        type: "string",
+        description: "Optional start invoice date, YYYY-MM-DD.",
+      },
+      toDate: {
+        type: "string",
+        description: "Optional end invoice date, YYYY-MM-DD.",
+      },
+      customerId: { type: "string", description: "Optional customer id." },
+      projectId: {
+        type: "string",
+        description:
+          "Optional project id: that project's share of each invoice.",
+      },
+      limit: {
+        type: "number",
+        description: "Rows to return (default 25, max 50).",
+      },
+    },
+    required: ["status"],
+  },
+  execute: async (p, ctx) => {
+    if (!LIST_STATUSES.includes(p.status))
+      return {
+        ok: false,
+        message: `status must be one of: ${LIST_STATUSES.join(", ")}.`,
+      };
+    const range = resolveRange(p);
+    if (!range.ok) return { ok: false, message: range.message };
+    if (p.projectId && !hasPermission(ctx.currentUser, "projects.view"))
+      return {
+        ok: false,
+        message:
+          "Blocked: project-wise figures need the projects.view permission.",
+      };
+    const seeCustomers = hasPermission(ctx.currentUser, "customers.view");
+
+    const loaded = await ensureInvoicesComplete();
+    if (!loaded.ok) return { ok: false, message: loaded.message };
+    const caveats = loadCaveats(loaded);
+    if (!seeCustomers)
+      caveats.push("Customer names are hidden (no customers.view).");
+
+    const res = listInvoices(loaded.invoices, {
+      status: p.status as ListStatus,
+      from: range.from,
+      to: range.to,
+      customerId: p.customerId,
+      projectId: p.projectId,
+      limit: p.limit,
+    });
+    const names = new Map(
+      useStore.getState().customers.map((c) => [c.id, c.name]),
+    );
+    const t = res.totals;
+    return {
+      ok: true,
+      message: `${res.matched} ${p.status.replace("_", " ")} invoice(s) (${range.label}): gross ${inr(t.gross)}, received ${inr(t.paid)}, outstanding ${inr(t.outstanding)}${res.matched > res.rows.length ? `; showing the first ${res.rows.length}` : ""}.`,
+      data: {
+        status: p.status,
+        scope: {
+          basis: SCOPE_NOTE,
+          period: range.label,
+          projectShareOnly: Boolean(p.projectId),
+        },
+        matched: res.matched,
+        shown: res.rows.length,
+        truncated: res.matched > res.rows.length,
+        totals: t,
+        invoices: res.rows.map(({ customerId, ...r }) => ({
+          ...r,
+          customer: seeCustomers
+            ? (names.get(customerId) ?? customerId)
+            : undefined,
+        })),
+      },
+      caveats: caveats.length > 0 ? caveats : undefined,
+    };
+  },
+};
+
 export const QUERIES: Record<string, AgentQuery<any, any>> = {
   searchEmails,
   readEmailMessage,
@@ -3392,6 +3845,8 @@ export const QUERIES: Record<string, AgentQuery<any, any>> = {
   listJobCardsByStatus,
   getProjectProfitability,
   findCustomersWithOverdueBalanceAndActiveQuotation,
+  getFinancialSummary,
+  listInvoicesByStatus,
 };
 
 /** Same shape as agent/actions.ts's runAction, deliberately: permission

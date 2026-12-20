@@ -300,6 +300,341 @@ const run = async () => {
     ],
   );
 
+  // ---- Agent financial tools read the SAME money (Dashboard / Ledger / Project Details / Export Engine use invoiceFinancials)
+  useStore.setState({ invoicesHydration: { status: "success" } } as any);
+  const fsum = (await q.getFinancialSummary.execute({}, ctx)) as any;
+  eq(
+    "getFinancialSummary totals == shared invoiceTotals",
+    fsum.data.totals,
+    whole,
+  );
+  eq(
+    "getFinancialSummary counts tax invoices only (A, B, D); the proforma is listed apart",
+    [fsum.data.invoicesCounted, fsum.data.proformaExcluded],
+    [3, { count: 1, gross: 9440 }],
+  );
+  eq(
+    "getFinancialSummary is flagged complete only when the server count was verified",
+    fsum.data.scope.invoicesVerifiedComplete,
+    false,
+  ); // no server in a unit test
+  eq(
+    "...and says so in a caveat instead of pretending",
+    /Could not re-check/.test((fsum.caveats ?? []).join(" ")),
+    true,
+  );
+  const fProj = (await q.getFinancialSummary.execute(
+    { groupBy: "project" },
+    ctx,
+  )) as any;
+  eq(
+    "project breakdown for P1 == shared projectFinancials(P1)",
+    fProj.data.groups.rows.find((r: any) => r.label.includes("Project P1")) &&
+      (({ taxable, gst, gross, paid, outstanding }: any) => ({
+        taxable,
+        gst,
+        gross,
+        paid,
+        outstanding,
+      }))(
+        fProj.data.groups.rows.find((r: any) => r.label.includes("Project P1")),
+      ),
+    p1,
+  );
+  eq(
+    "project breakdown for P2 == shared projectFinancials(P2)",
+    (({ taxable, gst, gross, paid, outstanding }: any) => ({
+      taxable,
+      gst,
+      gross,
+      paid,
+      outstanding,
+    }))(
+      fProj.data.groups.rows.find((r: any) => r.label.includes("Project P2")),
+    ),
+    p2,
+  );
+  const unal = fProj.data.groups.rows.find((r: any) =>
+    r.label.startsWith("Unallocated"),
+  );
+  eq(
+    "Unallocated amount shown (D has no project)",
+    [unal.gross, unal.outstanding],
+    [1180, 1180],
+  );
+  eq(
+    "projects + Unallocated reconcile to the whole book",
+    fProj.data.groups.rows.reduce(
+      (a: number, r: any) => a + Math.round(r.outstanding * 100),
+      0,
+    ),
+    Math.round(whole.outstanding * 100),
+  );
+  const fCust = (await q.getFinancialSummary.execute(
+    { groupBy: "customer" },
+    ctx,
+  )) as any;
+  eq(
+    "customer breakdown is named and equals the ledger outstanding",
+    [fCust.data.groups.rows[0].label, fCust.data.groups.rows[0].outstanding],
+    ["Test Customer", ledger.outstanding],
+  );
+  const fOpen = (await q.listInvoicesByStatus.execute(
+    { status: "open" },
+    ctx,
+  )) as any;
+  eq(
+    "listInvoicesByStatus(open) == the open invoices the customer overview shows",
+    fOpen.data.invoices.map((i: any) => i.invNo).sort(),
+    ["INV-A", "INV-D"],
+  );
+  eq(
+    "its totals cover every matched invoice",
+    fOpen.data.totals.outstanding,
+    7080,
+  );
+  const fOver = (await q.listInvoicesByStatus.execute(
+    { status: "overdue" },
+    ctx,
+  )) as any;
+  eq(
+    "overdue list excludes the proforma and the paid invoice (A and D are past the old due date)",
+    fOver.data.invoices.map((i: any) => i.invNo).sort(),
+    ["INV-A", "INV-D"],
+  );
+  eq(
+    "bad input is refused, not guessed",
+    [
+      ((await q.getFinancialSummary.execute({ period: "someday" }, ctx)) as any)
+        .ok,
+      (
+        (await q.getFinancialSummary.execute(
+          { fromDate: "2026-02-30" },
+          ctx,
+        )) as any
+      ).ok,
+      ((await q.listInvoicesByStatus.execute({ status: "weird" }, ctx)) as any)
+        .ok,
+    ],
+    [false, false, false],
+  );
+
+  // permissions: the server (RLS) still decides what is loaded; the Agent adds role checks on top
+  const as = (permissions: Record<string, boolean>) =>
+    ({ currentUser: { role: "viewer", permissions } }) as any;
+  eq(
+    "no invoices.view: runQuery refuses before any figure is computed",
+    ((await q.runQuery("getFinancialSummary", {}, as({}))) as any).ok,
+    false,
+  );
+  const invOnly = as({ "invoices.view": true });
+  const iSum = (await q.runQuery("getFinancialSummary", {}, invOnly)) as any;
+  eq(
+    "invoices.view alone still gets the whole-organisation totals",
+    iSum.ok && iSum.data.totals.outstanding,
+    7080,
+  );
+  eq(
+    "...and is told its breakdowns are limited, so partial visibility is never mistaken for the whole story",
+    /whole organisation.*customer or project-wise/.test(
+      (iSum.caveats ?? []).join(" "),
+    ),
+    true,
+  );
+  eq(
+    "...but customer-wise figures need customers.view",
+    (
+      (await q.runQuery(
+        "getFinancialSummary",
+        { groupBy: "customer" },
+        invOnly,
+      )) as any
+    ).ok,
+    false,
+  );
+  eq(
+    "...and project-wise figures need projects.view",
+    [
+      (
+        (await q.runQuery(
+          "getFinancialSummary",
+          { groupBy: "project" },
+          invOnly,
+        )) as any
+      ).ok,
+      (
+        (await q.runQuery(
+          "getFinancialSummary",
+          { projectId: "P1" },
+          invOnly,
+        )) as any
+      ).ok,
+    ],
+    [false, false],
+  );
+  const iList = (await q.runQuery(
+    "listInvoicesByStatus",
+    { status: "open" },
+    invOnly,
+  )) as any;
+  eq(
+    "without customers.view the invoice list carries no customer names",
+    [
+      iList.ok,
+      iList.data.invoices.every((i: any) => i.customer === undefined),
+      /hidden/.test((iList.caveats ?? []).join(" ")),
+    ],
+    [true, true, true],
+  );
+  const full = as({
+    "invoices.view": true,
+    "customers.view": true,
+    "projects.view": true,
+  });
+  eq(
+    "with customers.view + projects.view the breakdowns are allowed",
+    [
+      (
+        (await q.runQuery(
+          "getFinancialSummary",
+          { groupBy: "customer" },
+          full,
+        )) as any
+      ).ok,
+      (
+        (await q.runQuery(
+          "getFinancialSummary",
+          { groupBy: "project" },
+          full,
+        )) as any
+      ).ok,
+    ],
+    [true, true],
+  );
+
+  // nothing visible to this account is reported as "not a confirmed zero", never as a plain zero
+  useStore.setState({
+    invoices: [],
+    invoicesHydration: { status: "success" },
+  } as any);
+  const empty = (await q.runQuery("getFinancialSummary", {}, ctx)) as any;
+  eq(
+    "an empty visible book answers, but warns it is not a confirmed zero",
+    [
+      empty.ok,
+      empty.data.invoicesCounted,
+      /not a confirmed zero/.test((empty.caveats ?? []).join(" ")),
+    ],
+    [true, 0, true],
+  );
+  const emptyList = (await q.runQuery(
+    "listInvoicesByStatus",
+    { status: "open" },
+    ctx,
+  )) as any;
+  eq(
+    "...and so does the invoice list",
+    /not a confirmed zero/.test((emptyList.caveats ?? []).join(" ")),
+    true,
+  );
+  useStore.setState({
+    invoices: [A, B, C, D],
+    invoicesHydration: { status: "success" },
+  } as any);
+
+  // completeness guard: an incomplete load must refuse, never return partial or zero totals
+  const none = async () => null;
+  const fine = async () => true;
+  const guard = async (
+    patch: any,
+    count: () => Promise<number | null> = none,
+    refresh: () => Promise<boolean> = fine,
+  ) => {
+    useStore.setState(patch as any);
+    return q.ensureInvoicesComplete(count, refresh) as Promise<any>;
+  };
+  const okBook = {
+    invoices: [A, B, C, D],
+    invoicesHydration: { status: "success" },
+  };
+  eq(
+    "complete + count matches: ok and verified",
+    await guard(okBook, async () => 4).then((r) => [r.ok, r.verified]),
+    [true, true],
+  );
+  eq(
+    "count unavailable: ok but NOT verified (stated as a caveat)",
+    await guard(okBook).then((r) => [r.ok, r.verified]),
+    [true, false],
+  );
+  for (const st of ["loading", "idle", "error", "unauthenticated"])
+    eq(
+      `hydration ${st}: refuses with a message, no totals`,
+      await guard({
+        ...okBook,
+        invoicesHydration: { status: st, error: "boom" },
+      }).then((r) => [r.ok, typeof r.message, r.invoices]),
+      [false, "string", undefined],
+    );
+  eq(
+    "failed load of an EMPTY store refuses instead of reporting zero",
+    await guard({
+      invoices: [],
+      invoicesHydration: { status: "error", error: "x" },
+    }).then((r) => r.ok),
+    false,
+  );
+  eq(
+    "server has 5, store has 4, reload cannot fix it: refuses and says 4 of 5",
+    await guard(
+      okBook,
+      async () => 5,
+      async () => false,
+    ).then((r) => [r.ok, /4 of 5/.test(r.message)]),
+    [false, true],
+  );
+  eq(
+    "duplicate ids in the store: refuses",
+    await guard(
+      { invoices: [A, A, B, C, D], invoicesHydration: { status: "success" } },
+      async () => 5,
+      async () => false,
+    ).then((r) => r.ok),
+    false,
+  );
+  let n = 0;
+  eq(
+    "one reload repairs a stale store (server 4 vs 3 loaded, reload brings the 4th)",
+    await guard(
+      { invoices: [A, B, C], invoicesHydration: { status: "success" } },
+      async () => 4,
+      async () => {
+        useStore.setState({ invoices: [A, B, C, D] } as any);
+        n++;
+        return true;
+      },
+    ).then((r) => [r.ok, r.verified, n]),
+    [true, true, 1],
+  );
+  const refused = (await q
+    .runQuery("getFinancialSummary", {}, ctx)
+    .then(async () => {
+      useStore.setState({
+        invoices: [],
+        invoicesHydration: { status: "error", error: "net" },
+      } as any);
+      return q.runQuery("getFinancialSummary", {}, ctx);
+    })) as any;
+  eq(
+    "a failed load through the real tool is ok:false with no data",
+    [refused.ok, refused.data],
+    [false, undefined],
+  );
+  useStore.setState({
+    invoices: [A, B, C, D],
+    invoicesHydration: { status: "success" },
+  } as any);
+
   // ---- nobody re-implements invoice money: the modules that report it import the shared one
   const here = dirname(fileURLToPath(import.meta.url));
   const src = (f: string) => readFileSync(join(here, "..", f), "utf8");

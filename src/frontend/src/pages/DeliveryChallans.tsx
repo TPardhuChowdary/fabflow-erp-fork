@@ -7,13 +7,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import {
-  allocateDocumentNumber,
-  extractNumericSuffix,
-  recordManualDocumentNumber,
-  renameDocumentNumber,
-  validateManualNumberEdit,
-} from "@/lib/documentNumbering";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -32,6 +25,15 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  allocateDocumentNumber,
+  extractNumericSuffix,
+  recordManualDocumentNumber,
+  renameDocumentNumber,
+  validateManualNumberEdit,
+} from "@/lib/documentNumbering";
+import { challanShareDoc } from "@/lib/share/builders";
+import { openShare } from "@/lib/share/shareStore";
 import {
   Download,
   Pencil,
@@ -56,11 +58,11 @@ import { RowActions } from "../components/ui/row-actions";
 import { SearchableSelect } from "../components/ui/searchable-select";
 import { ChallanDocContent } from "../lib/documentRenderers";
 import {
-  openShareModalV2,
   printDocument,
   handleDownload as triggerDownload,
 } from "../lib/documentUtils";
 
+import { todayIST } from "@/lib/businessDate";
 import {
   createDeliveryChallanRemote,
   deleteDeliveryChallanRemote,
@@ -84,7 +86,6 @@ import type {
   DispatchMethod,
   Project,
 } from "../types";
-import { todayIST } from "@/lib/businessDate";
 
 export const DISPATCH_METHODS: DispatchMethod[] = [
   "Company Vehicle",
@@ -381,7 +382,10 @@ export function DeliveryChallans({
       );
     });
     try {
-      triggerDownload(docId, generateDocumentFilename(dc.dcNo, dc.id));
+      triggerDownload(
+        docId,
+        generateDocumentFilename(dc.dcNo, dc.id, { label: "Delivery-Challan" }),
+      );
     } catch (e) {
       console.error("DOWNLOAD FAILED", e);
     } finally {
@@ -390,9 +394,15 @@ export function DeliveryChallans({
     }
   }
 
-  function handleShare(dc) {
-    openShareModalV2(
-      () => `Document No: ${dc.dcNo}\nLink: ${window.location.href}`,
+  function handleShare(dc: DeliveryChallan) {
+    const cust = safeCustomers.find((c) => c.id === dc.customerId) ?? null;
+    openShare(
+      challanShareDoc(
+        dc,
+        cust,
+        safeProjects,
+        settings as unknown as Record<string, string>,
+      ),
     );
   }
 

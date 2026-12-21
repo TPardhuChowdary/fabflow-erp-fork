@@ -35,6 +35,9 @@ const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY;
 
 export const isSupabaseConfigured = Boolean(SUPABASE_URL && SUPABASE_ANON_KEY);
 
+/** Public project URL (browser-safe), used to build secure document links. */
+export const supabasePublicUrl = SUPABASE_URL ?? "";
+
 let client: SupabaseClient | null = null;
 
 if (SUPABASE_URL && SUPABASE_ANON_KEY) {

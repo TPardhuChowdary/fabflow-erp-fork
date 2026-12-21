@@ -5,6 +5,7 @@ import {
   isSpeechSynthesisSupported,
 } from "@/agent/voice";
 import { ConnectEmailAccountDialog } from "@/components/email/ConnectEmailAccountDialog";
+import SharingSettingsCard from "@/components/share/SharingSettingsCard";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -1059,6 +1060,7 @@ export function Settings() {
         </h2>
         <div className="space-y-4">
           <EmailAccountsCard />
+          <SharingSettingsCard />
 
           <Card data-ocid="settings.whatsapp.card">
             <CardHeader className="pb-3">

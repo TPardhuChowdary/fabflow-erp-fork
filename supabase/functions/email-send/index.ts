@@ -28,7 +28,7 @@
 // only ever invoked once a row is already 'sending' with its
 // idempotency_key already persisted.
 
-import { createClient } from "jsr:@supabase/supabase-js@2";
+import { createClient, type SupabaseClient } from "jsr:@supabase/supabase-js@2";
 import { imapSmtpAdapter } from "../_shared/imapSmtpAdapter.ts";
 import type { EmailProviderAdapter, SendMessageInput } from "../_shared/emailAdapter.ts";
 
@@ -37,6 +37,8 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
+
+const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 
 function jsonResponse(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -137,7 +139,7 @@ async function handle(req: Request): Promise<Response> {
     .from("email_outbound_sends")
     .select(
       "id, organization_id, email_account_id, kind, reply_to_message_id, to_addresses, " +
-        "cc_addresses, subject, body_text, body_html, attachments, status, idempotency_key",
+        "cc_addresses, bcc_addresses, forward_of_message_id, subject, body_text, body_html, attachments, status, idempotency_key",
     )
     .eq("id", body.draftId)
     .maybeSingle();
@@ -171,7 +173,10 @@ async function handle(req: Request): Promise<Response> {
     .maybeSingle();
   if (accountError) return jsonResponse({ error: accountError.message }, 400);
   if (!account) return jsonResponse({ error: "Sending mailbox not found, or you don't have access to it." }, 404);
-  if (account.status !== "connected") {
+  // "sync_failed" only means the IMAP *reading* side failed; sending uses SMTP and
+  // never touches IMAP, so it is allowed. A real credential problem still fails
+  // honestly at the provider (provider_rejected). auth_required/disconnected stay blocked.
+  if (account.status !== "connected" && account.status !== "sync_failed") {
     await markTerminal(userClient, draft.id, "failed_before_provider", `Sending mailbox is not connected (status: ${account.status}).`);
     return jsonResponse({ error: "Sending mailbox is not connected." }, 409);
   }
@@ -215,14 +220,60 @@ async function handle(req: Request): Promise<Response> {
     inReplyToInternetMessageId = original.provider_internet_message_id;
   }
 
+  // Forward: the source message must still be visible to this user (RLS). A forward starts a
+  // new thread, so there is deliberately no In-Reply-To/References.
+  if (draft.kind === "forward") {
+    const { data: source } = draft.forward_of_message_id
+      ? await userClient.from("email_messages").select("id").eq("id", draft.forward_of_message_id).maybeSingle()
+      : { data: null };
+    if (!source) {
+      await markTerminal(userClient, draft.id, "failed_before_provider", "The email being forwarded is no longer accessible.");
+      return jsonResponse({ error: "The email being forwarded is no longer accessible." }, 404);
+    }
+  }
+
   // Attachments: each ref is re-verified against the real
   // email_attachments row (organization-scoped via RLS) — the LLM/draft
   // JSON's own filename/mimeType/sizeBytes are never trusted for the
   // actual bytes, only attachmentId is. Bytes are fetched here,
   // server-side, and only here.
-  const attachmentRefs = (draft.attachments ?? []) as Array<{ attachmentId?: string }>;
+  const attachmentRefs = (draft.attachments ?? []) as Array<{
+    type?: string; attachmentId?: string; path?: string; filename?: string; mimeType?: string; sha256?: string;
+  }>;
   const outboundAttachments: NonNullable<SendMessageInput["attachments"]> = [];
+  let totalBytes = 0;
   for (const ref of attachmentRefs) {
+    if (ref.type === "stored_document") {
+      // A PDF/file generated in the browser and stored in the private 'shared-documents' bucket.
+      // Only the draft's OWN organisation's 'email' folder is ever readable here.
+      const prefix = `${draft.organization_id}/email/`;
+      if (!ref.path || !ref.path.startsWith(prefix) || ref.path.includes("..")) {
+        await markTerminal(userClient, draft.id, "failed_before_provider", "A generated attachment points outside this organisation's email folder.");
+        return jsonResponse({ error: "Invalid attachment path." }, 409);
+      }
+      const svc = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
+      const { data: blob, error: dlError } = await svc.storage.from("shared-documents").download(ref.path);
+      if (dlError || !blob) {
+        await markTerminal(userClient, draft.id, "failed_before_provider", `Could not retrieve generated attachment: ${dlError?.message ?? "unknown error"}.`);
+        return jsonResponse({ error: "Could not retrieve a generated attachment." }, 500);
+      }
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      if (ref.sha256) {
+        const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource));
+        const hex = Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+        if (hex !== ref.sha256) {
+          await markTerminal(userClient, draft.id, "failed_before_provider", "A generated attachment no longer matches its recorded checksum.");
+          return jsonResponse({ error: "An attachment failed its integrity check." }, 409);
+        }
+      }
+      totalBytes += bytes.byteLength;
+      outboundAttachments.push({
+        filename: (ref.filename ?? "document.pdf").replace(/[^A-Za-z0-9._ -]+/g, "_"),
+        mimeType: ref.mimeType ?? "application/pdf",
+        content: bytes,
+      });
+      continue;
+    }
     if (!ref.attachmentId) continue;
     const { data: attRow, error: attError } = await userClient
       .from("email_attachments")
@@ -242,11 +293,18 @@ async function handle(req: Request): Promise<Response> {
       await markTerminal(userClient, draft.id, "failed_before_provider", `Could not retrieve attachment ${ref.attachmentId}: ${downloadError?.message ?? "unknown error"}.`);
       return jsonResponse({ error: `Could not retrieve attachment ${ref.attachmentId}.` }, 500);
     }
+    const content = new Uint8Array(await fileBlob.arrayBuffer());
+    totalBytes += content.byteLength;
     outboundAttachments.push({
       filename: attRow.filename,
       mimeType: attRow.mime_type ?? undefined,
-      content: new Uint8Array(await fileBlob.arrayBuffer()),
+      content,
     });
+  }
+  // Mail providers reject large messages (Gmail 25 MB); fail early and clearly instead of at SMTP.
+  if (totalBytes > MAX_ATTACHMENT_BYTES) {
+    await markTerminal(userClient, draft.id, "failed_before_provider", `Attachments total ${Math.round(totalBytes / 1048576)} MB, over the ${MAX_ATTACHMENT_BYTES / 1048576} MB limit.`);
+    return jsonResponse({ error: "Attachments are too large to email." }, 413);
   }
 
   // Credentials: decrypted via userClient's own RPC call, same pattern
@@ -276,6 +334,7 @@ async function handle(req: Request): Promise<Response> {
   const sendInput: SendMessageInput = {
     to: draft.to_addresses as string[],
     cc: (draft.cc_addresses as string[] | null) ?? undefined,
+    bcc: ((draft.bcc_addresses as string[] | null) ?? []).length ? (draft.bcc_addresses as string[]) : undefined,
     subject: draft.subject,
     bodyText: draft.body_text,
     bodyHtml: draft.body_html ?? undefined,
@@ -324,7 +383,7 @@ async function handle(req: Request): Promise<Response> {
 }
 
 async function markTerminal(
-  userClient: ReturnType<typeof createClient>,
+  userClient: SupabaseClient,
   draftId: string,
   status: "failed_before_provider" | "provider_rejected" | "unknown",
   message: string,

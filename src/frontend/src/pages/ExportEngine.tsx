@@ -2,6 +2,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
+import { todayIST } from "@/lib/businessDate";
+import { htmlShareDoc } from "@/lib/share/docs";
+import { openShare } from "@/lib/share/shareStore";
 import {
   ArrowLeft,
   Building2,
@@ -11,6 +14,7 @@ import {
   FileText,
   Loader2,
   Printer,
+  Share2,
   Square,
   User,
 } from "lucide-react";
@@ -1169,6 +1173,23 @@ export function ExportEngine({ context, onBack }: Props) {
     }, 100);
   }
 
+  function handleShare() {
+    if (selectedSections.size === 0) {
+      toast.error("Select at least one section");
+      return;
+    }
+    const day = todayIST();
+    openShare(
+      htmlShareDoc({
+        type: "export_report",
+        id: `${ctxName}-${day}`,
+        number: `${ctxName} ${day}`,
+        label: "Report",
+        html: buildFullHTML,
+      }),
+    );
+  }
+
   // ── Render ────────────────────────────────────────────────────
 
   return (
@@ -1310,6 +1331,22 @@ export function ExportEngine({ context, onBack }: Props) {
               <p className="font-semibold text-sm">Print / Save as PDF</p>
               <p className="text-xs text-muted-foreground">
                 Opens print dialog — use "Save as PDF" in your browser
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleShare}
+            disabled={generating || selectedSections.size === 0}
+            className="flex items-center gap-3 p-4 rounded-lg border-2 border-border hover:border-border/80 bg-muted/30 hover:bg-muted/50 transition-all disabled:opacity-50 text-left"
+            data-ocid="export-engine.share_button"
+          >
+            <Share2 className="w-6 h-6 text-muted-foreground shrink-0" />
+            <div>
+              <p className="font-semibold text-sm">Share PDF Report</p>
+              <p className="text-xs text-muted-foreground">
+                WhatsApp, email or a secure link — as a PDF file
               </p>
             </div>
           </button>

@@ -669,6 +669,7 @@ export const imapSmtpAdapter: EmailProviderAdapter = {
       // authenticated as (Phase 5 multi-mailbox rule).
       to: message.to.join(", "),
       cc: message.cc?.join(", "),
+      bcc: message.bcc?.join(", "),
       subject: message.subject,
       text: message.bodyText,
       html: message.bodyHtml,

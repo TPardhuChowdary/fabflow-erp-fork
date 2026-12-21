@@ -18,8 +18,17 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { todayIST } from "@/lib/businessDate";
+import { contactsFrom, renderedShareDoc } from "@/lib/share/docs";
+import { openShare } from "@/lib/share/shareStore";
 import { cn } from "@/lib/utils";
-import { Download, FileSpreadsheet, FileText, Printer } from "lucide-react";
+import {
+  Download,
+  FileSpreadsheet,
+  FileText,
+  Printer,
+  Share2,
+} from "lucide-react";
 import { useMemo, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -199,13 +208,7 @@ export function Ledger({ initialView }: { initialView?: "monthly" } = {}) {
   const handleExcel = () =>
     exportLedgerExcel(displayRows, exportMeta(), `${fileBase}.xls`);
 
-  const renderOffscreen = async (action: (docId: string) => void) => {
-    const container = document.createElement("div");
-    container.style.cssText =
-      "position:fixed;top:0;left:-9999px;width:800px;background:#fff;z-index:9999";
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    const docId = `ledger-pdf-content-${Date.now()}`;
+  const ledgerDoc = (docId: string) => {
     const details =
       accountType === "customer"
         ? {
@@ -219,23 +222,33 @@ export function Ledger({ initialView }: { initialView?: "monthly" } = {}) {
             address: selectedVendor?.address,
             gstin: selectedVendor?.gstNumber,
           };
+    return (
+      <LedgerDocContent
+        id={docId}
+        accountType={accountType === "customer" ? "Customer" : "Vendor"}
+        accountLabel={accountLabel || "—"}
+        accountDetails={details}
+        periodLabel={periodLabel}
+        openingBalance={computation.openingBalance}
+        closingBalance={computation.closingBalance}
+        totalDebit={computation.totalDebit}
+        totalCredit={computation.totalCredit}
+        outstanding={computation.outstanding}
+        rows={displayRows}
+        settings={settings as unknown as Record<string, string>}
+      />
+    );
+  };
+
+  const renderOffscreen = async (action: (docId: string) => void) => {
+    const container = document.createElement("div");
+    container.style.cssText =
+      "position:fixed;top:0;left:-9999px;width:800px;background:#fff;z-index:9999";
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const docId = `ledger-pdf-content-${Date.now()}`;
     flushSync(() => {
-      root.render(
-        <LedgerDocContent
-          id={docId}
-          accountType={accountType === "customer" ? "Customer" : "Vendor"}
-          accountLabel={accountLabel || "—"}
-          accountDetails={details}
-          periodLabel={periodLabel}
-          openingBalance={computation.openingBalance}
-          closingBalance={computation.closingBalance}
-          totalDebit={computation.totalDebit}
-          totalCredit={computation.totalCredit}
-          outstanding={computation.outstanding}
-          rows={displayRows}
-          settings={settings as unknown as Record<string, string>}
-        />,
-      );
+      root.render(ledgerDoc(docId));
     });
     try {
       action(docId);
@@ -245,6 +258,21 @@ export function Ledger({ initialView }: { initialView?: "monthly" } = {}) {
         container.remove();
       }, 1000);
     }
+  };
+
+  const handleShare = () => {
+    const acct = accountType === "customer" ? selectedCustomer : selectedVendor;
+    openShare(
+      renderedShareDoc({
+        type: "statement",
+        id: acct?.id ?? "account",
+        number: `${accountLabel || "Account"} (${periodLabel})`,
+        fileNumber: `${accountLabel || "Account"}_${todayIST()}`,
+        customerName: accountLabel,
+        contacts: contactsFrom([acct]),
+        element: () => ledgerDoc("share-doc"),
+      }),
+    );
   };
 
   const handlePdf = () =>
@@ -339,6 +367,15 @@ export function Ledger({ initialView }: { initialView?: "monthly" } = {}) {
               data-ocid="ledger.export.print_button"
             >
               <Printer className="w-3.5 h-3.5 mr-1" /> Print
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleShare}
+              disabled={!canExportLedger}
+              data-ocid="ledger.export.share_button"
+            >
+              <Share2 className="w-3.5 h-3.5 mr-1" /> Share
             </Button>
           </div>
         )}

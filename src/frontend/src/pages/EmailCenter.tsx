@@ -806,7 +806,11 @@ export function EmailCenter() {
                       </p>
                       {selectedOutboundRecord.attachments.map((att) => (
                         <div
-                          key={att.attachmentId}
+                          key={
+                            att.type === "email_attachment"
+                              ? att.attachmentId
+                              : att.path
+                          }
                           className="flex items-center gap-2 text-xs px-2.5 py-1.5 rounded-md border border-border bg-muted/30"
                           data-ocid="email_center.outbound_attachment_row"
                         >

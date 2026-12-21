@@ -890,6 +890,21 @@ export interface EmailOutboundAttachmentRef {
   sizeBytes?: number;
 }
 
+// A file generated in the browser (a document PDF or an uploaded extra file), stored in the private
+// 'shared-documents' bucket under "<organization>/email/..."; email-send re-verifies the path and sha256.
+export interface EmailOutboundStoredDocumentRef {
+  type: "stored_document";
+  path: string;
+  filename: string;
+  mimeType?: string;
+  sizeBytes?: number;
+  sha256?: string;
+}
+
+export type EmailOutboundAttachment =
+  | EmailOutboundAttachmentRef
+  | EmailOutboundStoredDocumentRef;
+
 export type EmailOutboundSendStatus =
   | "draft"
   | "confirmed"
@@ -902,14 +917,16 @@ export type EmailOutboundSendStatus =
 export interface EmailOutboundSend {
   id: string;
   emailAccountId: string;
-  kind: "reply" | "new";
+  kind: "reply" | "new" | "forward";
   replyToMessageId?: string;
+  forwardOfMessageId?: string;
   toAddresses: string[];
   ccAddresses: string[];
+  bccAddresses: string[];
   subject: string;
   bodyText: string;
   bodyHtml?: string;
-  attachments: EmailOutboundAttachmentRef[];
+  attachments: EmailOutboundAttachment[];
   status: EmailOutboundSendStatus;
   idempotencyKey?: string;
   providerMessageId?: string;
@@ -1948,7 +1965,8 @@ export interface ReminderLog {
   invoiceId: string;
   date: string; // YYYY-MM-DD
   type: ReminderType;
-  status: "Sent" | "Failed" | "Not Configured" | "Logged";
+  // "Initiated" = the WhatsApp / email window was opened; FabFlow cannot see whether it was sent.
+  status: "Initiated" | "Sent" | "Failed" | "Not Configured" | "Logged";
   method?: ReminderMethod;
   error?: string;
   createdAt: number;

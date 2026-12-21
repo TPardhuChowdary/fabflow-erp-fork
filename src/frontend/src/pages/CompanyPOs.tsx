@@ -1,4 +1,6 @@
 import { Badge } from "@/components/ui/badge";
+import { companyPOShareDoc } from "@/lib/share/builders";
+import { openShare } from "@/lib/share/shareStore";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -68,7 +70,6 @@ import {
 } from "../lib/companyPosApi";
 import { CompanyPODocContent } from "../lib/documentRenderers";
 import {
-  openShareModalV2,
   printDocument,
   handleDownload as triggerDownload,
 } from "../lib/documentUtils";
@@ -229,7 +230,7 @@ function CompanyPOsInner() {
       );
     });
     try {
-      triggerDownload(docId, generateDocumentFilename(po.cpoNumber, po.id));
+      triggerDownload(docId, generateDocumentFilename(po.cpoNumber, po.id, { label: "Purchase-Order" }));
     } catch (e) {
       console.error("DOWNLOAD FAILED", e);
     } finally {
@@ -238,11 +239,8 @@ function CompanyPOsInner() {
     }
   }
 
-  function handleShare(po) {
-    openShareModalV2(
-      () =>
-        `Document No: ${po.cpoNumber}\nAmount: ₹${po.grandTotal ?? 0}\nLink: ${window.location.href}`,
-    );
+  function handleShare(po: CompanyPO) {
+    openShare(companyPOShareDoc(po, settings as unknown as Record<string, string>));
   }
 
   async function handlePrint(po: CompanyPO) {

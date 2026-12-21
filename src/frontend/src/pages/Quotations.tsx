@@ -31,6 +31,8 @@ import {
   renameDocumentNumber,
   validateManualNumberEdit,
 } from "@/lib/documentNumbering";
+import { quotationShareDoc } from "@/lib/share/builders";
+import { openShare } from "@/lib/share/shareStore";
 import { GST_HALF_RATE, IGST_RATE, computeGstIgstTax } from "@/lib/taxCalc";
 import {
   Copy,
@@ -60,7 +62,6 @@ import { ProjectMultiSelect } from "../components/ProjectMultiSelect";
 import { QuotationPrintView } from "../components/QuotationPrintView";
 import type { RelatedDocumentGroup } from "../components/RelatedDocuments";
 import { RelatedDocuments } from "../components/RelatedDocuments";
-import ShareButton from "../components/ShareButton";
 import { StatusBadge } from "../components/StatusBadge";
 import { TermsPicker } from "../components/TermsPicker";
 import { RowActions } from "../components/ui/row-actions";
@@ -72,7 +73,6 @@ import {
 } from "../lib/documentConversionApi";
 import { QuotationDocContent } from "../lib/documentRenderers";
 import {
-  openShareModalV2,
   printDocument,
   handleDownload as triggerDownload,
 } from "../lib/documentUtils";
@@ -250,6 +250,7 @@ export function Quotations({
       triggerDownload(
         docId,
         generateDocumentFilename(q.qtNo, q.id, {
+          label: "Quotation",
           revision: getCurrentRevision(q.id)?.revisionNumber,
         }),
       );
@@ -261,10 +262,15 @@ export function Quotations({
     }
   }
 
-  function handleShare(q) {
-    openShareModalV2(
-      () =>
-        `Document No: ${q.qtNo}\nAmount: ₹${q.totalAmount ?? 0}\nLink: ${window.location.href}`,
+  function handleShare(q: Quotation) {
+    const cust = (customers || []).find((c) => c.id === q.customerId) ?? null;
+    openShare(
+      quotationShareDoc(
+        q,
+        cust,
+        settings as unknown as Record<string, string>,
+        getCurrentRevision(q.id)?.revisionNumber,
+      ),
     );
   }
 

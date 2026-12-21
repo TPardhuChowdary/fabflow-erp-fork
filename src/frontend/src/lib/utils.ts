@@ -179,9 +179,13 @@ export function downloadAttachment(dataUri: string, filename: string): void {
 export function generateDocumentFilename(
   documentNumber: string | undefined,
   fallbackId: string,
-  opts?: { revision?: number; extension?: string },
+  opts?: { revision?: number; extension?: string; label?: string },
 ): string {
-  const base = sanitizeFilenameSegment(documentNumber || fallbackId);
+  const number = sanitizeFilenameSegment(documentNumber || fallbackId);
+  // `label` (e.g. "Invoice") prefixes the number: "Invoice_INV-2026-001.pdf"
+  const base = opts?.label
+    ? `${sanitizeFilenameSegment(opts.label)}_${number}`
+    : number;
   const revisionSuffix =
     opts?.revision && opts.revision > 1 ? `-REV${opts.revision}` : "";
   const ext = opts?.extension ?? "pdf";

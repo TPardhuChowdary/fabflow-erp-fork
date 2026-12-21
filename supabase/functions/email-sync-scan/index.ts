@@ -31,6 +31,7 @@ import {
   syncOneMailbox,
 } from "../_shared/emailSyncCore.ts";
 import { scanMailboxes } from "../_shared/emailSyncLock.ts";
+import { isRetryDue } from "../_shared/syncRetry.ts";
 
 function jsonResponse(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -118,20 +119,48 @@ async function handle(req: Request): Promise<Response> {
   const { data: accounts, error: accountsError } = await serviceClient
     .from("email_accounts")
     .select(
-      "id, organization_id, provider, imap_host, imap_port, imap_encryption, " +
+      "id, organization_id, provider, status, imap_host, imap_port, imap_encryption, " +
         "smtp_host, smtp_port, smtp_encryption, imap_username, sync_window_days",
     )
-    .eq("status", "connected");
+    .in("status", ["connected", "sync_failed"]);
   if (accountsError) {
     return jsonResponse(
       { error: `Could not list connected mailboxes: ${accountsError.message}` },
       500,
     );
   }
+  // A single transient failure used to flip a mailbox to sync_failed and drop it
+  // from every later scan forever. Failed mailboxes are now retried with a capped
+  // backoff (see _shared/syncRetry.ts); connected ones are always scanned.
+  const failedIds = (accounts ?? [])
+    .filter((a) => (a as unknown as { status: string }).status === "sync_failed")
+    .map((a) => (a as unknown as { id: string }).id);
+  const { data: failedState } = failedIds.length
+    ? await serviceClient
+        .from("email_sync_state")
+        .select("email_account_id, consecutive_failures, last_synced_at, updated_at")
+        .in("email_account_id", failedIds)
+    : { data: [] };
+  const stateById = new Map(
+    (failedState ?? []).map((s) => [s.email_account_id as string, s]),
+  );
+  const due = (accounts ?? []).filter((a) => {
+    const acc = a as unknown as { id: string; status: string };
+    if (acc.status === "connected") return true;
+    const st = stateById.get(acc.id);
+    return isRetryDue(
+      st?.consecutive_failures ?? 0,
+      Math.max(
+        Date.parse(st?.last_synced_at ?? "") || 0,
+        Date.parse(st?.updated_at ?? "") || 0,
+      ),
+      Date.now(),
+    );
+  });
 
   const summary = await scanMailboxes(
     serviceClient,
-    accounts ?? [],
+    due,
     OVERALL_BUDGET_MS,
     async (account) => {
       const credResult = await decryptAccountCredentials(

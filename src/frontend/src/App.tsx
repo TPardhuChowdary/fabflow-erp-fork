@@ -1,3 +1,4 @@
+import ShareHost from "@/components/share/ShareDialog";
 import { Toaster } from "@/components/ui/sonner";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -875,6 +876,7 @@ function AppInner() {
         {renderPage()}
       </Layout>
       <Toaster richColors position="top-right" />
+      <ShareHost />
       <InvoicePrintView
         invoice={selectedInvoice}
         customer={

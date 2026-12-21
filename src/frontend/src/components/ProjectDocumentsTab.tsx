@@ -1,6 +1,7 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import {
   Table,
@@ -10,8 +11,25 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { canDoOnDoc } from "@/lib/share/access";
+import {
+  challanShareDoc,
+  companyPOShareDoc,
+  invoiceShareDoc,
+  quotationShareDoc,
+} from "@/lib/share/builders";
+import { contactsFrom, refToBlob, storedShareDoc } from "@/lib/share/docs";
+import type { ShareDoc } from "@/lib/share/shareApi";
+import { openShare } from "@/lib/share/shareStore";
 import { downloadAttachment, openAttachmentPreview } from "@/lib/utils";
-import { Download, ExternalLink, Eye, Link2, Unlink } from "lucide-react";
+import {
+  Download,
+  ExternalLink,
+  Eye,
+  Link2,
+  Share2,
+  Unlink,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useAuth } from "../AuthContext";
@@ -145,6 +163,100 @@ export function ProjectDocumentsTab({
       ? (store.payments || []).find((p) => p.id === r.id)?.files?.[0]
       : undefined;
 
+  // Sharing: invoices/quotations/challans/company POs are rendered like Print; stored files are shared as they are.
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const shareDocFor = (r: ProjectDocRow): ShareDoc | undefined => {
+    const settings = store.settings as unknown as Record<string, string>;
+    if (r.source === "invoice") {
+      const i = invById(r.id);
+      return i
+        ? invoiceShareDoc(i, customerOf(i.customerId), settings)
+        : undefined;
+    }
+    if (r.source === "quotation") {
+      const q = (store.quotations || []).find((x) => x.id === r.id);
+      return q
+        ? quotationShareDoc(q, customerOf(q.customerId), settings)
+        : undefined;
+    }
+    if (r.source === "companyPO") {
+      const po = (store.companyPOs || []).find((x) => x.id === r.id);
+      return po ? companyPOShareDoc(po, settings) : undefined;
+    }
+    if (r.source === "deliveryChallan") {
+      const dc = (store.deliveryChallans || []).find((x) => x.id === r.id);
+      return dc
+        ? challanShareDoc(
+            dc,
+            customerOf(dc.customerId),
+            store.projects || [],
+            settings,
+          )
+        : undefined;
+    }
+    if (r.source === "masterPO") {
+      const po = poById(r.id);
+      const f = po?.files?.[0];
+      const c = customerOf(po?.customerId);
+      return f
+        ? storedShareDoc({
+            type: "customer_po",
+            id: r.id,
+            number: r.number,
+            fileName: f.name || r.number,
+            load: () => refToBlob(f.ref),
+            customerName: c?.name,
+            contacts: contactsFrom([c]),
+          })
+        : undefined;
+    }
+    if (r.source === "ewayBill") {
+      const i = invById(r.id);
+      const f = i?.ewayBillDocument;
+      const c = customerOf(i?.customerId);
+      return f
+        ? storedShareDoc({
+            type: "ewaybill",
+            id: r.id,
+            number: r.number,
+            fileName: f.name || r.number,
+            load: () => refToBlob(f.ref),
+            customerName: c?.name,
+            contacts: contactsFrom([c]),
+          })
+        : undefined;
+    }
+    if (r.source === "designFile") {
+      const d = (store.designFiles || []).find((x) => x.id === r.id);
+      return d
+        ? storedShareDoc({
+            type: "drawing",
+            id: r.id,
+            number: r.number,
+            fileName: d.fileName,
+            load: () => refToBlob(d.fileData),
+          })
+        : undefined;
+    }
+    if (r.source === "payment") {
+      const f = payFile(r);
+      return f
+        ? storedShareDoc({
+            type: "payment_receipt",
+            id: r.id,
+            number: r.number,
+            fileName: f.name || r.number,
+            load: () => refToBlob(f.url),
+          })
+        : undefined;
+    }
+    return undefined;
+  };
+  const canShareRow = (r: ProjectDocRow) => {
+    const d = shareDocFor(r);
+    return !!d && canDoOnDoc(currentUser, d.type, "share");
+  };
+
   const doPreview = (r: ProjectDocRow) => {
     const f = fileOf(r);
     if (f) {
@@ -242,6 +354,34 @@ export function ProjectDocumentsTab({
               ))}
           </div>
 
+          {selected.size > 0 && (
+            <div className="flex items-center gap-2 rounded-md border border-border bg-muted/40 p-2 text-xs">
+              <span>{selected.size} selected</span>
+              <Button
+                size="sm"
+                className="h-7"
+                onClick={() => {
+                  const docs = rows
+                    .filter((r) => selected.has(r.key))
+                    .map(shareDocFor)
+                    .filter((d): d is ShareDoc => !!d);
+                  if (docs.length) openShare(docs);
+                }}
+                data-ocid="project-documents.share_selected"
+              >
+                <Share2 className="w-3.5 h-3.5 mr-1" /> Share selected
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7"
+                onClick={() => setSelected(new Set())}
+              >
+                Clear
+              </Button>
+            </div>
+          )}
+
           {pLink && (
             <div className="flex flex-wrap items-center gap-2 rounded-md border border-dashed border-border p-2">
               <Link2 className="w-4 h-4 text-muted-foreground" />
@@ -283,6 +423,25 @@ export function ProjectDocumentsTab({
             <Table>
               <TableHeader>
                 <TableRow>
+                  <TableHead className="w-8">
+                    <Checkbox
+                      aria-label="Select all shareable documents"
+                      checked={
+                        shown.filter(canShareRow).length > 0 &&
+                        shown
+                          .filter(canShareRow)
+                          .every((r) => selected.has(r.key))
+                      }
+                      onCheckedChange={(c) =>
+                        setSelected((cur) => {
+                          const n = new Set(cur);
+                          for (const r of shown.filter(canShareRow))
+                            c ? n.add(r.key) : n.delete(r.key);
+                          return n;
+                        })
+                      }
+                    />
+                  </TableHead>
                   <TableHead>Type</TableHead>
                   <TableHead>Document</TableHead>
                   <TableHead>Date</TableHead>
@@ -300,6 +459,21 @@ export function ProjectDocumentsTab({
                     key={r.key}
                     data-ocid={`project-documents.row.${r.key}`}
                   >
+                    <TableCell className="w-8">
+                      {canShareRow(r) && (
+                        <Checkbox
+                          aria-label={`Select ${r.number}`}
+                          checked={selected.has(r.key)}
+                          onCheckedChange={(c) =>
+                            setSelected((cur) => {
+                              const n = new Set(cur);
+                              c ? n.add(r.key) : n.delete(r.key);
+                              return n;
+                            })
+                          }
+                        />
+                      )}
+                    </TableCell>
                     <TableCell className="text-xs text-muted-foreground">
                       {DOC_KIND_LABEL[r.kind].replace(/s$/, "")}
                     </TableCell>
@@ -363,6 +537,21 @@ export function ProjectDocumentsTab({
                           <Download className="w-3.5 h-3.5" />
                         </Button>
                       )}
+                      {canShareRow(r) && (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="h-7 w-7"
+                          title="Share"
+                          onClick={() => {
+                            const d = shareDocFor(r);
+                            if (d) openShare(d);
+                          }}
+                          data-ocid={`project-documents.share.${r.key}`}
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                        </Button>
+                      )}
                       {canOpen(r) && (
                         <Button
                           variant="ghost"
@@ -392,7 +581,7 @@ export function ProjectDocumentsTab({
                 {shown.length === 0 && (
                   <TableRow>
                     <TableCell
-                      colSpan={7}
+                      colSpan={8}
                       className="text-center py-8 text-sm text-muted-foreground"
                       data-ocid="project-documents.empty_state"
                     >

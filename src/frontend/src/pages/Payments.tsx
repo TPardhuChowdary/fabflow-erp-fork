@@ -27,6 +27,7 @@ import {
 } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { recordShare } from "@/lib/share/shareApi";
 import {
   Bell,
   ChevronDown,
@@ -208,6 +209,8 @@ function getStatusColor(status: string) {
   switch (status) {
     case "Sent":
       return "bg-success/10 text-success border-success/30";
+    case "Initiated":
+      return "bg-warning/10 text-warning border-warning/30";
     case "Failed":
       return "bg-destructive/10 text-destructive border-destructive/30";
     case "Not Configured":
@@ -387,7 +390,8 @@ function PaymentsInner() {
       return;
     }
 
-    let status: "Sent" | "Failed" | "Not Configured" = "Sent";
+    // Opening WhatsApp or the mail app is not sending: record it as initiated only.
+    let status: "Initiated" | "Failed" | "Not Configured" = "Initiated";
     let errorMsg: string | undefined;
 
     try {
@@ -435,7 +439,14 @@ function PaymentsInner() {
         createdAt: Date.now(),
       });
 
-      toast.success(`Reminder sent via ${method}`);
+      void recordShare(
+        { type: "invoice", id: invoiceId, number: invNo, fileName: "" },
+        method === "WhatsApp" ? "reminder_whatsapp" : "reminder_email",
+      );
+      toast.success(
+        `${method === "WhatsApp" ? "WhatsApp" : "Your email app"} opened with the reminder`,
+        { description: "It has not been sent yet — press Send there." },
+      );
     } catch (err: any) {
       errorMsg = err?.message ?? "Unknown error";
       status = "Failed";

@@ -252,6 +252,13 @@ export const MODULE_PERMISSIONS: Record<
     category: "System",
     actions: ["view", "create", "edit", "delete", "sync", "send"],
   },
+  // Universal Sharing: secure links and the sharing history. Per-document sharing itself uses each
+  // module's own share action (invoices.share ...). Not granted to any non-admin role by default.
+  document_sharing: {
+    label: "Document Sharing",
+    category: "System",
+    actions: ["link_create", "link_revoke", "history_view"],
+  },
   // Phase 55 (Group 2, roadmap Phase 17) — Company Document Library.
   // Same not-seeded-by-default pattern as email above: only Admin can use
   // it until explicitly granted via Settings > Users, since these are

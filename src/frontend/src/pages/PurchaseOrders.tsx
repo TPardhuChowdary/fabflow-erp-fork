@@ -21,11 +21,14 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { contactsFrom, refToBlob, storedShareDoc } from "@/lib/share/docs";
+import { openShare } from "@/lib/share/shareStore";
 import {
   Download,
   Eye,
   ListChecks,
   Plus,
+  Share2,
   ShieldOff,
   Trash2,
 } from "lucide-react";
@@ -371,6 +374,30 @@ export function PurchaseOrders({
                                 title="Download"
                               >
                                 <Download className="w-3 h-3" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-5 w-5 p-0"
+                                onClick={() => {
+                                  const c = (customers || []).find(
+                                    (x) => x.id === po.customerId,
+                                  );
+                                  openShare(
+                                    storedShareDoc({
+                                      type: "customer_po",
+                                      id: po.id,
+                                      number: po.poNumber,
+                                      fileName: f.name,
+                                      load: () => refToBlob(f.ref),
+                                      customerName: c?.name,
+                                      contacts: contactsFrom([c]),
+                                    }),
+                                  );
+                                }}
+                                title="Share"
+                              >
+                                <Share2 className="w-3 h-3" />
                               </Button>
                             </div>
                           ))

@@ -7,7 +7,6 @@ import {
 } from "@/components/ui/dialog";
 import { Download, Printer, X } from "lucide-react";
 import { useStore } from "../store";
-import ShareButton from "./ShareButton";
 
 interface Props {
   open: boolean;
@@ -57,11 +56,6 @@ export function CompanyProfilePrintView({ open, onClose }: Props) {
           >
             <Download className="w-4 h-4 mr-2" /> Download PDF
           </Button>
-          <ShareButton
-            type="Company Profile"
-            id="company-profile"
-            number={settings.companyName || "Profile"}
-          />
           <Button
             size="sm"
             variant="ghost"

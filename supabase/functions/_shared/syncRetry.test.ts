@@ -1,0 +1,11 @@
+import { isRetryDue, MAX_RETRIES } from "./syncRetry.ts";
+const assert = (ok: boolean, msg: string) => { if (!ok) throw new Error("FAIL " + msg); console.log("ok  " + msg); };
+const now = Date.UTC(2026, 11, 21, 12);
+const min = 60_000;
+assert(isRetryDue(0, 0, now), "never-failed (stuck 'syncing') mailbox is retried");
+assert(!isRetryDue(1, now - 10 * min, now), "1 failure: wait 30 min");
+assert(isRetryDue(1, now - 31 * min, now), "1 failure: due after 30 min");
+assert(!isRetryDue(3, now - 119 * min, now) && isRetryDue(3, now - 121 * min, now), "3 failures: 2 h");
+assert(isRetryDue(MAX_RETRIES - 1, now - 9 * 60 * min, now), "wait is capped at 8 h");
+assert(!isRetryDue(MAX_RETRIES, 0, now), "gives up after MAX_RETRIES");
+console.log("all ok");

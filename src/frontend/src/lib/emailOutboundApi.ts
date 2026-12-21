@@ -21,7 +21,7 @@
 // them even if it had a bug.
 
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabaseClient";
-import type { EmailOutboundAttachmentRef, EmailOutboundSend } from "@/types";
+import type { EmailOutboundAttachment, EmailOutboundSend } from "@/types";
 
 export type WriteStatus = "success" | "denied" | "error" | "unauthenticated";
 
@@ -36,14 +36,16 @@ interface EmailOutboundSendRow {
   organization_id: string;
   created_by: string;
   email_account_id: string;
-  kind: "reply" | "new";
+  kind: "reply" | "new" | "forward";
   reply_to_message_id: string | null;
+  forward_of_message_id: string | null;
   to_addresses: string[];
   cc_addresses: string[];
+  bcc_addresses: string[];
   subject: string;
   body_text: string;
   body_html: string | null;
-  attachments: EmailOutboundAttachmentRef[];
+  attachments: EmailOutboundAttachment[];
   status: EmailOutboundSend["status"];
   idempotency_key: string | null;
   provider_message_id: string | null;
@@ -61,8 +63,10 @@ function rowToEmailOutboundSend(row: EmailOutboundSendRow): EmailOutboundSend {
     emailAccountId: row.email_account_id,
     kind: row.kind,
     replyToMessageId: row.reply_to_message_id ?? undefined,
+    forwardOfMessageId: row.forward_of_message_id ?? undefined,
     toAddresses: row.to_addresses ?? [],
     ccAddresses: row.cc_addresses ?? [],
+    bccAddresses: row.bcc_addresses ?? [],
     subject: row.subject,
     bodyText: row.body_text,
     bodyHtml: row.body_html ?? undefined,
@@ -83,7 +87,7 @@ function rowToEmailOutboundSend(row: EmailOutboundSendRow): EmailOutboundSend {
 
 const EMAIL_OUTBOUND_SEND_COLUMNS =
   "id, organization_id, created_by, email_account_id, kind, reply_to_message_id, " +
-  "to_addresses, cc_addresses, subject, body_text, body_html, attachments, status, " +
+  "forward_of_message_id, to_addresses, cc_addresses, bcc_addresses, subject, body_text, body_html, attachments, status, " +
   "idempotency_key, provider_message_id, last_error, confirmed_at, sending_at, " +
   "sent_at, created_at, updated_at";
 
@@ -113,14 +117,16 @@ async function requireSession() {
 
 export interface CreateEmailOutboundSendInput {
   emailAccountId: string;
-  kind: "reply" | "new";
+  kind: "reply" | "new" | "forward";
   replyToMessageId?: string;
+  forwardOfMessageId?: string;
   toAddresses: string[];
   ccAddresses?: string[];
+  bccAddresses?: string[];
   subject: string;
   bodyText: string;
   bodyHtml?: string;
-  attachments?: EmailOutboundAttachmentRef[];
+  attachments?: EmailOutboundAttachment[];
 }
 
 /** Creates a new draft row (status='draft'). No confirmation required to
@@ -140,8 +146,10 @@ export async function createEmailOutboundSend(
       email_account_id: input.emailAccountId,
       kind: input.kind,
       reply_to_message_id: input.replyToMessageId ?? null,
+      forward_of_message_id: input.forwardOfMessageId ?? null,
       to_addresses: input.toAddresses,
       cc_addresses: input.ccAddresses ?? [],
+      bcc_addresses: input.bccAddresses ?? [],
       subject: input.subject,
       body_text: input.bodyText,
       body_html: input.bodyHtml ?? null,

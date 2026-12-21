@@ -31,3 +31,17 @@ export const nowIST = (now: Date = new Date()): string => {
   const { date, time } = parts(now);
   return `${date}T${time}`;
 };
+
+const IST_STAMP = new Intl.DateTimeFormat("en-IN", {
+  timeZone: "Asia/Kolkata",
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: true,
+});
+
+/** A stored timestamp shown in IST, e.g. "21 Dec 2026, 02:05 pm IST". Display only. */
+export const formatIST = (ts: string | number | Date): string =>
+  `${IST_STAMP.format(new Date(ts))} IST`;

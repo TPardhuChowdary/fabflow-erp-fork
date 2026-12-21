@@ -99,6 +99,7 @@ export interface ListMessagesResult {
 export interface SendMessageInput {
   to: string[];
   cc?: string[];
+  bcc?: string[];
   // No bcc field — Phase 5 v1 explicitly does not support BCC; the
   // absence of the field is itself part of enforcing that (see
   // email_outbound_sends' matching absence of a bcc_addresses column).

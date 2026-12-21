@@ -31,6 +31,8 @@ import {
   renameDocumentNumber,
   validateManualNumberEdit,
 } from "@/lib/documentNumbering";
+import { invoiceShareDoc } from "@/lib/share/builders";
+import { openShare } from "@/lib/share/shareStore";
 import {
   Copy,
   Download,
@@ -57,7 +59,6 @@ import { resolveHsn } from "../lib/defaultHsn";
 import { getQuotationRemainingRemote } from "../lib/documentConversionApi";
 import { InvoiceDocContent } from "../lib/documentRenderers";
 import {
-  openShareModalV2,
   printDocument,
   handleDownload as triggerDownload,
 } from "../lib/documentUtils";
@@ -293,7 +294,10 @@ export function Invoices({
       );
     });
     try {
-      triggerDownload(docId, generateDocumentFilename(inv.invNo, inv.id));
+      triggerDownload(
+        docId,
+        generateDocumentFilename(inv.invNo, inv.id, { label: "Invoice" }),
+      );
     } catch (e) {
       console.error("DOWNLOAD FAILED", e);
     } finally {
@@ -302,10 +306,10 @@ export function Invoices({
     }
   }
 
-  function handleShare(inv) {
-    openShareModalV2(
-      () =>
-        `Document No: ${inv.invNo}\nAmount: ₹${inv.totalAmount ?? 0}\nLink: ${window.location.href}`,
+  function handleShare(inv: Invoice) {
+    const cust = (customers || []).find((c) => c.id === inv.customerId) ?? null;
+    openShare(
+      invoiceShareDoc(inv, cust, settings as unknown as Record<string, string>),
     );
   }
 

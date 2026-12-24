@@ -15,7 +15,7 @@
 // Run with:
 //   deno test --allow-net --allow-env --node-modules-dir=auto supabase/functions/_shared/imapSmtpAdapter.batching.test.ts
 
-import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
+import { assertEquals, assertRejects } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import type { ListMessagesOptions } from "./emailAdapter.ts";
 import { imapListMessages, withHardTimeout } from "./imapSmtpAdapter.ts";
 
@@ -374,4 +374,11 @@ Deno.test("one unreadable body keeps its headers; a dead connection stops the ba
   assertEquals(stopped.messages.map((m) => m.providerMessageId), ["1"]);
   assertEquals(stopped.nextCursor, "1");
   assertEquals(stopped.partial, true);
+});
+
+Deno.test("a lost connection that returns no body never stores the message or moves the cursor", async () => {
+  const m = makeMockClient([{ uid: 1 }]);
+  m.client.usable = false;
+  m.client.download = () => Promise.resolve({});
+  await assertRejects(() => imapListMessages(m.client, { limit: 25 }), Error, "was lost");
 });

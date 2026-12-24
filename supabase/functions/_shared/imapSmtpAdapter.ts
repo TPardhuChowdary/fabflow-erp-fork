@@ -157,7 +157,7 @@ export function withHardTimeout<T>(
 
 async function openImapClient(creds: ImapSmtpCredentials): Promise<ImapFlow> {
   const { ImapFlow } = await import("npm:imapflow@1");
-  return new ImapFlow({
+  const client = new ImapFlow({
     host: creds.imapHost,
     port: creds.imapPort,
     secure: creds.imapEncryption === "ssl",
@@ -212,6 +212,10 @@ async function openImapClient(creds: ImapSmtpCredentials): Promise<ImapFlow> {
     // deno-lint-ignore no-explicit-any
     tls: { family: 4 } as any,
   });
+  // A socket error after login is emitted as an event. With no listener it
+  // kills the whole worker instead of failing the pending command.
+  client.on("error", (err: Error) => console.error("IMAP connection error:", err.message));
+  return client;
 }
 
 // Sync downloads ONLY the text parts of a message, never its raw source:
@@ -333,7 +337,9 @@ export async function imapListMessages(
       const searchCriteria: Record<string, unknown> = opts.cursor
         ? { uid: `${Number(opts.cursor) + 1}:*` }
         : { since: opts.since ?? new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) };
-      const found = (await client.search(searchCriteria, { uid: true })) || [];
+      // false means the search failed, not that there is no new mail.
+      const found = await client.search(searchCriteria, { uid: true });
+      if (!found) throw new Error("The mail server did not complete the search.");
       // "n:*" always matches the newest message, even when its UID is below n.
       const pending = found
         .filter((uid) => uid > Number(opts.cursor ?? 0))
@@ -398,7 +404,10 @@ export async function imapListMessages(
         // never having been attempted — never counted as done, so a
         // retry correctly re-fetches it in full rather than leaving it
         // permanently bodyless.
-        if (signal?.aborted) {
+        // On a lost connection download() returns nothing instead of throwing.
+        const { plain, html } = rec.textParts;
+        const lostBody = client.usable === false && !bodyText && !bodyHtml && Boolean(plain || html);
+        if (signal?.aborted || lostBody) {
           pass2StoppedEarly = true;
           break;
         }
@@ -430,6 +439,11 @@ export async function imapListMessages(
           folder: "inbox",
           attachments: rec.attachments,
         });
+      }
+
+      // Nothing readable on a lost connection is a failure, not an empty inbox.
+      if (batch.length && !messages.length && client.usable === false) {
+        throw new Error("The connection to the mail server was lost.");
       }
 
       const last = messages.at(-1)?.providerMessageId;

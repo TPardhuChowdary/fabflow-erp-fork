@@ -71,6 +71,7 @@ import { JobCardEmployeeAssignments } from "../components/JobCardEmployeeAssignm
 import { JobCardSelect } from "../components/JobCardSelect";
 import { JobCardTimerPanel } from "../components/JobCardTimerPanel";
 import { ProjectSelect } from "../components/ProjectSelect";
+import { RecordNotesButton } from "../components/RecordNotes";
 import {
   formatJobCardTimestamp,
   useJobCardTimer,
@@ -90,6 +91,11 @@ import {
   uploadCompletedJobCardDocument,
   validateCompletedJobCardDocumentFile,
 } from "../lib/completedJobCardDocumentApi";
+import {
+  allocateDocumentNumber,
+  renameDocumentNumber,
+  validateManualNumberEdit,
+} from "../lib/documentNumbering";
 import { JobCardDocContent } from "../lib/documentRenderers";
 import {
   addManualCheckpoint,
@@ -100,12 +106,6 @@ import {
 } from "../lib/jobCardCheckpoints";
 import { setJobCardExceptionStatusRemote } from "../lib/jobCardExceptionsApi";
 import type { WriteResult } from "../lib/jobCardsApi";
-import {
-  allocateDocumentNumber,
-  renameDocumentNumber,
-  validateManualNumberEdit,
-} from "../lib/documentNumbering";
-import { computeStageProductionTotals } from "../lib/stageProductionTotals";
 import {
   computeNextJobNo,
   createJobCardRemote,
@@ -120,6 +120,7 @@ import {
   updateJobCardProductionProgress,
   updateJobCardRemote,
 } from "../lib/jobCardsApi";
+import { computeStageProductionTotals } from "../lib/stageProductionTotals";
 import {
   canApprove,
   canCreate,
@@ -1136,9 +1137,12 @@ export function JobCards({
   // no duplicated traversal).
   const resolveStage = (stageId: string | undefined) =>
     stageId
-      ? projectProductions.flatMap((pp) => pp.stages).find((s) => s.stageId === stageId)
+      ? projectProductions
+          .flatMap((pp) => pp.stages)
+          .find((s) => s.stageId === stageId)
       : undefined;
-  const stageName = (stageId: string | undefined) => resolveStage(stageId)?.stageName;
+  const stageName = (stageId: string | undefined) =>
+    resolveStage(stageId)?.stageName;
   // Completed/Remaining/Over Target — reuses computeStageProductionTotals
   // exactly as Production.tsx's own stage cards do (see audit); this is
   // not a second implementation of that formula. qmsCompletionsForStage/
@@ -1147,7 +1151,9 @@ export function JobCards({
   // downstream-consumption fields.
   const stageTotals = (stageId: string | undefined) => {
     const stage = resolveStage(stageId);
-    return stage ? computeStageProductionTotals(stage, jobCards, [], []) : undefined;
+    return stage
+      ? computeStageProductionTotals(stage, jobCards, [], [])
+      : undefined;
   };
 
   // Feature: Printable Job Card — physical/paper copy of this exact,
@@ -3032,6 +3038,11 @@ export function JobCards({
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <DialogTitle>{viewCard.jobNo}</DialogTitle>
+                    <RecordNotesButton
+                      type="job_card"
+                      id={viewCard.id}
+                      projectIds={[viewCard.projectId]}
+                    />
                     {needsSignOffFulfillment(viewCard) && (
                       <span
                         className="text-[10px] font-normal text-warning whitespace-nowrap"
@@ -3170,7 +3181,11 @@ export function JobCards({
                         {viewCard.startDate
                           ? new Date(viewCard.startDate).toLocaleDateString(
                               "en-IN",
-                              { day: "numeric", month: "short", year: "numeric" },
+                              {
+                                day: "numeric",
+                                month: "short",
+                                year: "numeric",
+                              },
                             )
                           : "—"}
                       </p>
@@ -3220,11 +3235,12 @@ export function JobCards({
                               </p>
                             </div>
                           </div>
-                          {viewStageTotals && viewStageTotals.overTarget > 0 && (
-                            <p className="text-xs text-warning font-medium">
-                              Over Target: {viewStageTotals.overTarget}
-                            </p>
-                          )}
+                          {viewStageTotals &&
+                            viewStageTotals.overTarget > 0 && (
+                              <p className="text-xs text-warning font-medium">
+                                Over Target: {viewStageTotals.overTarget}
+                              </p>
+                            )}
                         </>
                       ) : (
                         <p className="text-sm text-muted-foreground italic">

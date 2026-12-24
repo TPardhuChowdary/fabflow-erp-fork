@@ -19,7 +19,9 @@ import { referenceDateLabel, referenceLabel } from "../lib/invoiceReferences";
 import { effectiveInvoiceTerms } from "../lib/termsConditions";
 import { useStore } from "../store";
 import type { Customer, Invoice } from "../types";
+import { CustomerNotes } from "./CustomerNotes";
 import { EwayBillIndicator } from "./EwayBillIndicator";
+import { RecordNotesButton } from "./RecordNotes";
 import type { RelatedDocumentGroup } from "./RelatedDocuments";
 import { RelatedDocuments } from "./RelatedDocuments";
 
@@ -134,6 +136,16 @@ export function InvoicePrintView({
             )}
           </DialogTitle>
         </DialogHeader>
+        <div className="no-print flex justify-end">
+          <RecordNotesButton
+            type="invoice"
+            id={invoice.id}
+            projectIds={[
+              invoice.projectId,
+              ...(invoice.lineItems ?? []).map((l) => l.projectId),
+            ]}
+          />
+        </div>
 
         {/* Action buttons — hidden during PDF capture */}
         <div
@@ -671,6 +683,7 @@ export function InvoicePrintView({
           </div>
 
           <HighlightedNotes text={invoice.notes?.trim()} />
+          <CustomerNotes type="invoice" id={invoice.id} />
 
           {/* ===== BANK DETAILS + TERMS ===== */}
           <div

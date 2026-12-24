@@ -14,6 +14,8 @@ import {
 } from "../lib/documentConversionApi";
 import { useStore } from "../store";
 import type { Customer, DeliveryChallan, Project } from "../types";
+import { CustomerNotes } from "./CustomerNotes";
+import { RecordNotesButton } from "./RecordNotes";
 import type { RelatedDocumentGroup } from "./RelatedDocuments";
 import { RelatedDocuments } from "./RelatedDocuments";
 
@@ -113,6 +115,16 @@ export function DeliveryChallanPrintView({
         <DialogHeader className="no-print">
           <DialogTitle>Delivery Challan Preview</DialogTitle>
         </DialogHeader>
+        <div className="no-print flex justify-end">
+          <RecordNotesButton
+            type="delivery_challan"
+            id={challan.id}
+            projectIds={[
+              challan.projectId,
+              ...(challan.projectEntries ?? []).map((e) => e.projectId),
+            ]}
+          />
+        </div>
 
         {/* Action buttons — hidden during PDF capture */}
         <div
@@ -533,6 +545,7 @@ export function DeliveryChallanPrintView({
             </tbody>
           </table>
 
+          <CustomerNotes type="delivery_challan" id={challan.id} />
           {/* ===== SIGNATURE SECTION ===== */}
           <div
             style={{

@@ -15,6 +15,7 @@ import {
 import { Check, ChevronsUpDown } from "lucide-react";
 import { useState } from "react";
 import { cn, getCustomerVisibleName, getProjectSearchText } from "../lib/utils";
+import { categoryLabel } from "../lib/workSpecs";
 import { useStore } from "../store";
 
 interface Props {
@@ -102,9 +103,9 @@ export function ProjectSelect({
                     <span className="block truncate">
                       {getCustomerVisibleName(p)}
                     </span>
-                    {p.workCategory && (
+                    {categoryLabel(p) && (
                       <span className="block truncate text-[10px] text-muted-foreground">
-                        {p.workCategory}
+                        {categoryLabel(p)}
                       </span>
                     )}
                   </span>

@@ -166,6 +166,34 @@ async function imageData(
 
 // ── layout walk ───────────────────────────────────────────────────────────
 
+/** WebKit can report rects at a different scale than the CSS px it computes
+ * styles in (Safari page zoom, "zoom text only"). Trusting those rects shifted
+ * every coordinate (2x in one real Safari download: clipped right half, blank
+ * space, extra page). Measure both factors in the document being rendered:
+ * `box` = rect px per CSS px, `text` = drawn text size / computed font size. */
+function measureScale(doc: Document): { box: number; text: number } {
+  const probe = doc.createElement("div");
+  probe.style.cssText =
+    "position:absolute;left:0;top:0;width:500px;height:10px;margin:0;padding:0;border:0;visibility:hidden";
+  const word = doc.createElement("span");
+  word.style.cssText =
+    "position:absolute;left:0;top:0;font:100px Arial;letter-spacing:0;white-space:nowrap;visibility:hidden";
+  word.textContent = "Hamburgefonstiv 0123456789";
+  doc.body.append(probe, word);
+  const box = probe.getBoundingClientRect().width / 500 || 1;
+  const ctx = doc.createElement("canvas").getContext("2d");
+  let text = 1;
+  if (ctx) {
+    ctx.font = "100px Arial";
+    const expected = ctx.measureText(word.textContent).width;
+    if (expected) text = word.getBoundingClientRect().width / box / expected;
+  }
+  probe.remove();
+  word.remove();
+  // a few percent is ordinary font-metric noise, not zoom
+  return { box, text: Math.abs(text - 1) < 0.05 ? 1 : text };
+}
+
 const ascentCache = new Map<string, number>();
 function fontAscent(fontCss: string): number {
   let a = ascentCache.get(fontCss);
@@ -233,6 +261,7 @@ interface Walk {
   atomics: Span[];
   headers: (Header & { opStart: number; opEnd: number; top: number })[];
   maxBottom: number;
+  maxRight: number;
   needsFallback: boolean;
   skippedImages: number;
 }
@@ -244,18 +273,27 @@ async function walk(doc: Document): Promise<Walk> {
     atomics: [],
     headers: [],
     maxBottom: 0,
+    maxRight: 0,
     needsFallback: false,
     skippedImages: 0,
   };
   const range = doc.createRange();
   const pending: Promise<void>[] = [];
+  const scale = measureScale(doc);
+  /** Every position read goes through here, so all ops are in CSS px. */
+  const rectOf = (x: Element | Range): DOMRect => {
+    const r = x.getBoundingClientRect();
+    const k = scale.box;
+    return new DOMRect(r.left / k, r.top / k, r.width / k, r.height / k);
+  };
 
-  const bump = (b: number) => {
-    if (b > out.maxBottom) out.maxBottom = b;
+  const bump = (r: { bottom: number; right: number }) => {
+    if (r.bottom > out.maxBottom) out.maxBottom = r.bottom;
+    if (r.right > out.maxRight) out.maxRight = r.right;
   };
 
   function paintBox(el: Element, cs: CSSStyleDeclaration) {
-    const r = el.getBoundingClientRect();
+    const r = rectOf(el);
     if (r.width <= 0 || r.height <= 0) return;
     const bg = parseColor(cs.backgroundColor);
     const radius = Number.parseFloat(cs.borderTopLeftRadius) || 0;
@@ -335,7 +373,7 @@ async function walk(doc: Document): Promise<Walk> {
     if (color[3] === 0) return;
     const data = node.data;
     if (!/\S/.test(data)) return;
-    const size = Number.parseFloat(cs.fontSize) || 13;
+    const size = (Number.parseFloat(cs.fontSize) || 13) * scale.text;
     const bold =
       Number.parseInt(cs.fontWeight, 10) >= 600 || cs.fontWeight === "bold";
     const italic = cs.fontStyle === "italic" || cs.fontStyle === "oblique";
@@ -376,7 +414,7 @@ async function walk(doc: Document): Promise<Walk> {
       for (const run of runs) {
         range.setStart(node, run.a);
         range.setEnd(node, run.b);
-        const rect = range.getBoundingClientRect();
+        const rect = rectOf(range);
         if (rect.width <= 0) continue;
         placed.push({ rect, run });
         if (baseline === null && !run.fb) baseline = rect.top + ascent;
@@ -404,7 +442,7 @@ async function walk(doc: Document): Promise<Walk> {
           underline: deco.includes("underline"),
           strike: deco.includes("line-through"),
         });
-        bump(rect.bottom);
+        bump(rect);
       }
       if (placed.length) {
         const first = placed[0].rect;
@@ -418,7 +456,7 @@ async function walk(doc: Document): Promise<Walk> {
   }
 
   function image(img: HTMLImageElement, cs: CSSStyleDeclaration) {
-    const r = img.getBoundingClientRect();
+    const r = rectOf(img);
     if (r.width <= 0 || r.height <= 0) return;
     out.atomics.push({ top: r.top, bottom: r.bottom });
     pending.push(
@@ -473,7 +511,7 @@ async function walk(doc: Document): Promise<Walk> {
           fmt: d.fmt,
           alias: `${d.data.length}:${d.data.slice(-48)}`,
         });
-        bump(y + h);
+        bump({ bottom: y + h, right: x + w });
       })(),
     );
   }
@@ -493,8 +531,9 @@ async function walk(doc: Document): Promise<Walk> {
     // <body> fills the quirks-mode viewport, so it says nothing about content height
     if (cs.visibility !== "hidden" && tag !== "BODY") {
       paintBox(el, cs);
-      const r = el.getBoundingClientRect();
-      bump(r.bottom);
+      const r = rectOf(el);
+      // a table or block wider than the page must count, so it can be fitted
+      bump(r);
       if (
         tag === "TR" ||
         cs.breakInside === "avoid" ||
@@ -509,8 +548,9 @@ async function walk(doc: Document): Promise<Walk> {
       else if (child.nodeType === 1) visit(child as Element);
     }
     if (tag === "THEAD" && cs.display === "table-header-group") {
-      const r = el.getBoundingClientRect();
-      const t = el.closest("table")?.getBoundingClientRect();
+      const r = rectOf(el);
+      const table = el.closest("table");
+      const t = table ? rectOf(table) : null;
       if (t && r.height > 0) {
         out.headers.push({
           tableTop: t.top,
@@ -573,7 +613,16 @@ export async function htmlToPdf(
   try {
     const walked = await walk(doc);
     const total = Math.max(walked.maxBottom, 1);
-    const pages = planPages(total, BAND_PX, walked.atomics, walked.headers);
+    // Anything wider than the printable area (an unbreakable string, a wide
+    // table) is scaled to fit: never clipped.
+    const fit = Math.min(1, CONTENT_W_PX / Math.max(walked.maxRight - 1, 1));
+    const px = PX * fit;
+    const pages = planPages(
+      total,
+      BAND_PX / fit,
+      walked.atomics,
+      walked.headers,
+    );
     const { jsPDF } = await import("jspdf");
     const pdf = new jsPDF({
       unit: "pt",
@@ -600,19 +649,19 @@ export async function htmlToPdf(
           pdf.roundedRect(
             X(o.x),
             Y(o.y),
-            o.w * PX,
-            o.h * PX,
-            o.r * PX,
-            o.r * PX,
+            o.w * px,
+            o.h * px,
+            o.r * px,
+            o.r * px,
             "F",
           );
-        else pdf.rect(X(o.x), Y(o.y), o.w * PX, o.h * PX, "F");
+        else pdf.rect(X(o.x), Y(o.y), o.w * px, o.h * px, "F");
       } else if (o.k === "dash") {
         pdf.setGState(GS(o.c[3]));
         pdf.setDrawColor(o.c[0], o.c[1], o.c[2]);
-        pdf.setLineWidth(o.lw * PX);
+        pdf.setLineWidth(o.lw * px);
         pdf.setLineDashPattern(
-          o.dash.map((d) => d * PX),
+          o.dash.map((d) => d * px),
           0,
         );
         pdf.line(X(o.x1), Y(o.y1), X(o.x2), Y(o.y2));
@@ -623,13 +672,13 @@ export async function htmlToPdf(
           o.fmt,
           X(o.x),
           Y(o.y),
-          o.w * PX,
-          o.h * PX,
+          o.w * px,
+          o.h * px,
           o.alias,
           "FAST",
         );
       } else {
-        drawText(pdf, o, X(o.x), Y(o.y));
+        drawText(pdf, o, X(o.x), Y(o.y), px);
       }
     };
 
@@ -639,18 +688,18 @@ export async function htmlToPdf(
       pdf.rect(0, MARGIN_PT, A4_W, A4_H - 2 * MARGIN_PT, null);
       pdf.clip();
       pdf.discardPath();
-      const X = (x: number) => MARGIN_PT + x * PX;
+      const X = (x: number) => MARGIN_PT + x * px;
       // repeated table headers sit at the top of the page; content shifts below them
       let used = 0;
       for (const hi of page.repeat) {
         const h = walked.headers[hi];
         const base = used;
         for (const o of walked.ops.slice(h.opStart, h.opEnd)) {
-          paintOp(o, X, (y) => MARGIN_PT + (y - h.top + base) * PX);
+          paintOp(o, X, (y) => MARGIN_PT + (y - h.top + base) * px);
         }
         used += h.height;
       }
-      const Y = (y: number) => MARGIN_PT + (y - page.top + page.offset) * PX;
+      const Y = (y: number) => MARGIN_PT + (y - page.top + page.offset) * px;
       for (const o of walked.ops) {
         if (opBottom(o) <= page.top || opTop(o) >= page.bottom) continue;
         // atomic pieces (text) belong to exactly one page
@@ -675,6 +724,7 @@ function drawText(
   o: Extract<Op, { k: "text" }>,
   x: number,
   y: number,
+  px: number,
 ) {
   const style =
     o.bold && o.italic
@@ -686,22 +736,22 @@ function drawText(
           : "normal";
   if (o.fallback) pdf.setFont(FALLBACK_FAMILY, o.bold ? "bold" : "normal");
   else pdf.setFont(o.family, style);
-  pdf.setFontSize(o.size * PX);
+  pdf.setFontSize(o.size * px);
   pdf.setTextColor(o.c[0], o.c[1], o.c[2]);
   // Fit the line to the width the browser measured, so word positions match the
   // laid-out document even where the PDF font's metrics differ slightly.
   const n = [...o.text].length;
-  let charSpace = o.spacing;
+  let charSpace = o.spacing * (px / PX);
   if (n > 1) {
-    const fit = (o.w * PX - pdf.getTextWidth(o.text)) / n;
+    const fit = (o.w * px - pdf.getTextWidth(o.text)) / n;
     charSpace = Math.max(-1.5, Math.min(1.5, fit));
   }
   pdf.text(o.text, x, y, { baseline: "alphabetic", charSpace });
   const width = pdf.getTextWidth(o.text) + charSpace * n;
   pdf.setDrawColor(o.c[0], o.c[1], o.c[2]);
-  pdf.setLineWidth(Math.max(0.4, o.size * PX * 0.06));
+  pdf.setLineWidth(Math.max(0.4, o.size * px * 0.06));
   if (o.underline)
-    pdf.line(x, y + o.size * PX * 0.12, x + width, y + o.size * PX * 0.12);
+    pdf.line(x, y + o.size * px * 0.12, x + width, y + o.size * px * 0.12);
   if (o.strike)
-    pdf.line(x, y - o.size * PX * 0.3, x + width, y - o.size * PX * 0.3);
+    pdf.line(x, y - o.size * px * 0.3, x + width, y - o.size * px * 0.3);
 }

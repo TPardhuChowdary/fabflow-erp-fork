@@ -1479,7 +1479,8 @@ const PROJECT_COLUMNS =
   "actual_completion_date, work_type, lifecycle_stage, material_ownership, " +
   "ordered_quantity, planned_quantity, received_quantity, produced_quantity, " +
   "accepted_quantity, rejected_quantity, rework_quantity, returned_quantity, " +
-  "remaining_quantity, overproduction_quantity, work_category, default_hsn";
+  "remaining_quantity, overproduction_quantity, work_category, default_hsn, " +
+  "main_project_id, work_specs";
 
 export interface ProjectRow {
   id: string;
@@ -1519,6 +1520,8 @@ export interface ProjectRow {
   overproduction_quantity: number | null;
   work_category: string | null;
   default_hsn: string | null;
+  main_project_id?: string | null;
+  work_specs?: import("../types").WorkSpec[] | null;
 }
 
 // Deliberately returns Omit<Project, ...> for the local-only fields -
@@ -1561,6 +1564,8 @@ export function transformProjectRow(
       (row.material_ownership as Project["materialOwnership"]) ?? undefined,
     workCategory: row.work_category ?? undefined,
     defaultHsn: row.default_hsn ?? undefined,
+    mainProjectId: row.main_project_id ?? undefined,
+    workSpecs: row.work_specs ?? [],
     orderedQuantity: row.ordered_quantity ?? undefined,
     plannedQuantity: row.planned_quantity ?? undefined,
     receivedQuantity: row.received_quantity ?? undefined,

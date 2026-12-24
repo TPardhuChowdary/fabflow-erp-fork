@@ -37,6 +37,8 @@ const HIDDEN_STYLE: React.CSSProperties = {
 };
 
 import type React from "react";
+import { CustomerNotes, NotesBlock } from "../components/CustomerNotes";
+import { notesFor, useRecordNotes } from "./recordNotes";
 
 /** Highlighted "NOTE:-" box shared by every invoice and quotation layout
  * (preview, print, PDF, monthly export). Compact run-in heading: it shares the
@@ -504,6 +506,7 @@ export function InvoiceDocContent({
       </div>
 
       <HighlightedNotes text={invoice.notes?.trim()} />
+      <CustomerNotes type="invoice" id={invoice.id} />
 
       {/* BANK + TERMS */}
       <div
@@ -985,6 +988,7 @@ export function QuotationDocContent({
       </div>
 
       <HighlightedNotes text={notes} />
+      <CustomerNotes type="quotation" id={quotation.id} />
 
       {/* BANK + TERMS */}
       <div
@@ -1497,6 +1501,7 @@ export function CompanyPODocContent({ id, po, settings }: CompanyPODocProps) {
         </span>
       </div>
 
+      <CustomerNotes type="company_po" id={po.id} />
       {/* TERMS */}
       <div
         style={{
@@ -1928,6 +1933,7 @@ export function ChallanDocContent({
         </tbody>
       </table>
 
+      <CustomerNotes type="delivery_challan" id={challan.id} />
       {/* SIGNATURE */}
       <div
         style={{
@@ -3318,6 +3324,19 @@ export function JobCardDocContent({
           />
         </div>
       ))}
+      {/* shop-floor copy: internal notes belong here, on their own page */}
+      <JobCardNotesPage jobCardId={jobCard.id} />
+    </div>
+  );
+}
+
+function JobCardNotesPage({ jobCardId }: { jobCardId: string }) {
+  const notes = useRecordNotes((s) => s.notes);
+  const mine = notesFor(notes, "job_card", jobCardId);
+  if (mine.length === 0) return null;
+  return (
+    <div style={{ pageBreakBefore: "always", fontFamily: "Arial, sans-serif" }}>
+      <NotesBlock notes={mine} />
     </div>
   );
 }

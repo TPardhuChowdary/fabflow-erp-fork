@@ -11,6 +11,7 @@ import {
 import type React from "react";
 import { useAuth } from "../AuthContext";
 import { AttentionLayer } from "../components/AttentionLayer";
+import { DashboardFollowups } from "../components/DashboardFollowups";
 import { StatusBadge } from "../components/StatusBadge";
 import { getRoleOrderedKpis } from "../components/roleLayer";
 import { isOpenInvoice } from "../lib/invoiceFinancials";
@@ -19,9 +20,15 @@ import type { Page } from "../types";
 
 interface Props {
   onNavigate: (p: Page) => void;
+  onOpenProject?: (id: string) => void;
+  onOpenQuotation?: (id: string) => void;
 }
 
-export function Dashboard({ onNavigate }: Props) {
+export function Dashboard({
+  onNavigate,
+  onOpenProject,
+  onOpenQuotation,
+}: Props) {
   const { currentUser } = useAuth();
   const { invoices, payments, customers, projects, quotations } = useStore();
 
@@ -232,6 +239,11 @@ export function Dashboard({ onNavigate }: Props) {
           </div>
         </CardContent>
       </Card>
+
+      <DashboardFollowups
+        onOpenProject={onOpenProject}
+        onOpenQuotation={onOpenQuotation}
+      />
 
       <div className="grid md:grid-cols-2 gap-4">
         {/* Recent Enquiries */}

@@ -11,6 +11,8 @@ import type React from "react";
 import { amountInWords } from "../lib/amountInWords";
 import { useStore } from "../store";
 import type { CompanyPO } from "../types";
+import { CustomerNotes } from "./CustomerNotes";
+import { RecordNotesButton } from "./RecordNotes";
 
 interface Props {
   po: CompanyPO | null;
@@ -23,7 +25,6 @@ const fmt = (n: number) =>
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
-
 
 export function CompanyPOPrintView({ po, open, onClose }: Props) {
   const { settings } = useStore();
@@ -43,6 +44,9 @@ export function CompanyPOPrintView({ po, open, onClose }: Props) {
         <DialogHeader className="no-print">
           <DialogTitle>Purchase Order Preview</DialogTitle>
         </DialogHeader>
+        <div className="no-print flex justify-end">
+          <RecordNotesButton type="company_po" id={po.id} />
+        </div>
 
         {/* Action buttons — hidden during PDF capture */}
         <div
@@ -420,9 +424,7 @@ export function CompanyPOPrintView({ po, open, onClose }: Props) {
                       borderBottom: "1px solid #eee",
                     }}
                   >
-                    <span style={{ color: "#666" }}>
-                      CGST ({po.cgstRate}%)
-                    </span>
+                    <span style={{ color: "#666" }}>CGST ({po.cgstRate}%)</span>
                     <span>{fmt(po.cgstAmt ?? 0)}</span>
                   </div>
                   <div
@@ -433,9 +435,7 @@ export function CompanyPOPrintView({ po, open, onClose }: Props) {
                       borderBottom: "1px solid #eee",
                     }}
                   >
-                    <span style={{ color: "#666" }}>
-                      SGST ({po.sgstRate}%)
-                    </span>
+                    <span style={{ color: "#666" }}>SGST ({po.sgstRate}%)</span>
                     <span>{fmt(po.sgstAmt ?? 0)}</span>
                   </div>
                 </>
@@ -501,6 +501,7 @@ export function CompanyPOPrintView({ po, open, onClose }: Props) {
             </span>
           </div>
 
+          <CustomerNotes type="company_po" id={po.id} />
           {/* ===== TERMS & CONDITIONS ===== */}
           <div
             style={{

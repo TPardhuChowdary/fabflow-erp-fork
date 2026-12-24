@@ -59,6 +59,7 @@ import {
   updateProjectRemote,
 } from "../lib/projectsApi";
 import { getCustomerVisibleName, getProjectSearchText } from "../lib/utils";
+import { categoryLabel } from "../lib/workSpecs";
 import { canCreate, canDelete, canEdit, canView } from "../permissions";
 import { useStore } from "../store";
 import type { Project } from "../types";
@@ -613,9 +614,18 @@ export function Projects({ onViewProject }: Props) {
                           </span>
                         )}
                     </div>
-                    {p.workCategory && (
+                    {p.mainProjectId && (
+                      <p className="text-[11px] leading-tight font-normal text-muted-foreground truncate">
+                        Subproject of{" "}
+                        {
+                          projects.find((m) => m.id === p.mainProjectId)
+                            ?.projectName
+                        }
+                      </p>
+                    )}
+                    {categoryLabel(p) && (
                       <p className="text-[11px] leading-tight text-muted-foreground truncate">
-                        {p.workCategory}
+                        {categoryLabel(p)}
                       </p>
                     )}
                   </div>
@@ -800,9 +810,18 @@ export function Projects({ onViewProject }: Props) {
                             </span>
                           )}
                       </div>
-                      {p.workCategory && (
+                      {p.mainProjectId && (
+                        <p className="text-[11px] leading-tight font-normal text-muted-foreground truncate">
+                          Subproject of{" "}
+                          {
+                            projects.find((m) => m.id === p.mainProjectId)
+                              ?.projectName
+                          }
+                        </p>
+                      )}
+                      {categoryLabel(p) && (
                         <div className="text-[11px] leading-tight font-normal text-muted-foreground">
-                          {p.workCategory}
+                          {categoryLabel(p)}
                         </div>
                       )}
                     </TableCell>

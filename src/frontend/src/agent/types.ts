@@ -41,6 +41,10 @@ export interface ToolParameterSchema {
 
 export interface AgentActionContext {
   currentUser: AuthUser;
+  /** Set by a restricted channel: the only tools offered or executed. */
+  allowedTools?: ReadonlySet<string>;
+  /** Extra channel rules appended to the system prompt. */
+  systemSuffix?: string;
 }
 
 export interface AgentActionOutcome {

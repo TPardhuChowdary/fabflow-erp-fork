@@ -43,6 +43,7 @@ import { useRef } from "react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { useAuth } from "../AuthContext";
+import { RecordNotesButton } from "../components/RecordNotes";
 import { StatusBadge } from "../components/StatusBadge";
 import { todayIST } from "../lib/businessDate";
 import {
@@ -777,6 +778,11 @@ function PaymentsInner() {
                               No proof
                             </span>
                           )}
+                          <RecordNotesButton
+                            type="payment"
+                            id={p.id}
+                            iconOnly
+                          />
                         </TableCell>
                       </TableRow>
                     );

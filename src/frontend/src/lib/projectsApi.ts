@@ -130,7 +130,8 @@ const SELECT_COLUMNS =
   "actual_completion_date, work_type, lifecycle_stage, material_ownership, " +
   "ordered_quantity, planned_quantity, received_quantity, produced_quantity, " +
   "accepted_quantity, rejected_quantity, rework_quantity, returned_quantity, " +
-  "remaining_quantity, overproduction_quantity, work_category, default_hsn";
+  "remaining_quantity, overproduction_quantity, work_category, default_hsn, " +
+  "main_project_id, work_specs";
 
 async function requireSession() {
   if (!isSupabaseConfigured) {
@@ -341,7 +342,13 @@ export async function deleteProjectRemote(
     .eq("id", id)
     .select("id");
 
-  if (error) return { status: "error", error: error.message };
+  if (error)
+    return {
+      status: "error",
+      error: error.message.includes("projects_main_project_id_fkey")
+        ? "This project has subprojects. Detach or delete them first."
+        : error.message,
+    };
   const rows = (data as unknown as { id: string }[]) ?? [];
   if (rows.length === 0) {
     return {

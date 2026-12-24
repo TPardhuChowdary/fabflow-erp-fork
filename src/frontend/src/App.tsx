@@ -15,9 +15,11 @@ import { Layout } from "./components/Layout";
 import { QuotationPrintView } from "./components/QuotationPrintView";
 import { DrawingEditorPage } from "./drawingEditor/pages/DrawingEditorPage";
 import { useSupabaseHydration } from "./hooks/useSupabaseHydration";
+import { loadRecordNotes, resetRecordNotes } from "./lib/recordNotes";
 import { getTenderDocumentSignedUrl } from "./lib/tendersApi";
 import { AgentPage } from "./pages/AgentPage";
 import type { AiChatEntry } from "./pages/AgentPage";
+import { Attendance } from "./pages/Attendance";
 import { CompanyDocuments } from "./pages/CompanyDocuments";
 import CompanyPOs from "./pages/CompanyPOs";
 import { CustomerHistory } from "./pages/CustomerHistory";
@@ -80,6 +82,12 @@ function AppInner() {
   // Supabase Auth session and safely no-ops if none exists (see
   // useSupabaseHydration.ts for the full rationale).
   useSupabaseHydration();
+  // documents print customer-visible notes, so have them before anything renders
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reload only when the signed-in user changes
+  useEffect(() => {
+    resetRecordNotes();
+    if (currentUser) loadRecordNotes(true).catch((e) => console.error(e));
+  }, [currentUser?.id]);
   const [page, setPage] = useState<Page>("dashboard");
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>("");
   const [selectedProjectId, setSelectedProjectId] = useState<string>("");
@@ -355,10 +363,18 @@ function AppInner() {
     </div>
   );
 
+  const dashboard = () => (
+    <Dashboard
+      onNavigate={setPage}
+      onOpenProject={(id) => navigateToRecord("project", id)}
+      onOpenQuotation={(id) => navigateToRecord("quotation", id)}
+    />
+  );
+
   const renderPage = () => {
     switch (page) {
       case "dashboard":
-        return <Dashboard onNavigate={setPage} />;
+        return dashboard();
       case "customers":
         return (
           <Customers onViewHistory={(id) => navigateToRecord("customer", id)} />
@@ -401,6 +417,7 @@ function AppInner() {
               setPage("drawing-editor");
             }}
             onViewInvoices={() => setPage("invoices")}
+            onViewProject={(id) => navigateToRecord("project", id)}
             onViewInvoice={(id) => navigateToRecord("invoice", id)}
             onViewJobCard={(id) => navigateToRecord("jobCard", id)}
             onViewQuotation={(id) => navigateToRecord("quotation", id)}
@@ -419,6 +436,9 @@ function AppInner() {
             onViewEmployee={(id) => navigateToRecord("employee", id)}
           />
         );
+      case "attendance":
+        if (!canView(currentUser, "employees")) return accessDenied;
+        return <Attendance />;
       case "employee-detail":
         if (!canView(currentUser, "employees")) return accessDenied;
         return (
@@ -843,7 +863,7 @@ function AppInner() {
         if (!canView(currentUser, "ledger")) return accessDenied;
         return <Ledger />;
       default:
-        return <Dashboard onNavigate={setPage} />;
+        return dashboard();
     }
   };
 

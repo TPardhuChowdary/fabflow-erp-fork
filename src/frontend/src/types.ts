@@ -763,6 +763,7 @@ export type Page =
   | "project-detail"
   | "employees"
   | "employee-detail"
+  | "attendance"
   | "inventory"
   | "settings"
   | "vendors"
@@ -1082,6 +1083,10 @@ export interface Project {
   internalOrderCode?: string; // e.g. "ORD-005" — never shown to customer
   projectType?: "STANDARD" | "REPEAT_ORDER";
   parentProjectId?: string; // points to original project
+  /** Subproject of this project. NOT parentProjectId, which means "repeat order of". */
+  mainProjectId?: string;
+  /** Work categories with free-form specifications, in display order. */
+  workSpecs?: WorkSpec[];
   // Phase 52 (Group 2, roadmap Phase 10) — lifecycle dates. Each is a real
   // business event, set only by an explicit user action, never derived
   // automatically. createdAt (above) already covers "Created Date" - not
@@ -2762,4 +2767,58 @@ export interface ScrapRecord {
   notes?: string;
   recordedBy: string;
   createdAt: number;
+}
+
+export interface WorkSpec {
+  category: string;
+  specs: { label: string; value: string }[];
+  /** Offered to customer documents only when true. */
+  customerVisible?: boolean;
+}
+
+export type NoteRecordType =
+  | "project"
+  | "quotation"
+  | "invoice"
+  | "customer_po"
+  | "company_po"
+  | "delivery_challan"
+  | "job_card"
+  | "payment";
+
+export interface RecordNote {
+  id: string;
+  recordType: NoteRecordType;
+  recordId: string;
+  title: string;
+  body: string;
+  /** false = internal: must never reach a customer document. */
+  customerVisible: boolean;
+  position: number;
+}
+
+export type PoStatus =
+  | "received"
+  | "awaiting_customer"
+  | "action_required"
+  | "partially_received"
+  | "not_required";
+
+export interface PoFollowup {
+  id: string;
+  subjectType: "project" | "quotation";
+  subjectId: string;
+  status: PoStatus;
+  responsibleEmployeeId?: string;
+  expectedPoDate?: string;
+  followUpDate?: string;
+  remarks?: string;
+  updatedAt?: string;
+}
+
+export interface ProjectMilestone {
+  projectId: string;
+  milestone: string;
+  occurredOn: string;
+  note?: string;
 }

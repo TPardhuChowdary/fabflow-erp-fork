@@ -82,6 +82,8 @@ import {
 } from "../lib/termsConditions";
 
 import { todayIST } from "@/lib/businessDate";
+import { PoTrackingButton } from "../components/PoTrackingCard";
+import { RecordNotesButton } from "../components/RecordNotes";
 import {
   createMasterPORemote,
   createProjectPurchaseOrderRemote,
@@ -1993,6 +1995,24 @@ export function Quotations({
                 </span>
               )}
             </div>
+            {selectedQuotation && (
+              <div className="flex flex-wrap gap-2">
+                <RecordNotesButton
+                  type="quotation"
+                  id={selectedQuotation.id}
+                  projectIds={[
+                    selectedQuotation.projectId,
+                    ...(selectedQuotation.lineItems ?? []).map(
+                      (l) => l.projectId,
+                    ),
+                  ]}
+                />
+                <PoTrackingButton
+                  subjectType="quotation"
+                  subjectId={selectedQuotation.id}
+                />
+              </div>
+            )}
           </DialogHeader>
 
           {selectedQuotation &&

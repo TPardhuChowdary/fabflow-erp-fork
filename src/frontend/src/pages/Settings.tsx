@@ -98,6 +98,7 @@ import { useAuth } from "../AuthContext";
 import { useTheme } from "../ThemeContext";
 import { CompanyProfilePrintView } from "../components/CompanyProfilePrintView";
 import { ThemePreviewCard } from "../components/ThemePreviewCard";
+import { WhatsAppSettingsCard } from "../components/WhatsAppSettingsCard";
 import {
   type MigrationItemResult,
   type MigrationReport,
@@ -1064,6 +1065,7 @@ export function Settings() {
         <div className="space-y-4">
           <EmailAccountsCard />
           <SharingSettingsCard />
+          <WhatsAppSettingsCard />
 
           <Card data-ocid="settings.whatsapp.card">
             <CardHeader className="pb-3">

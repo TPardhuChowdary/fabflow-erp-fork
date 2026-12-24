@@ -67,9 +67,16 @@ import { toast } from "sonner";
 import { useAuth } from "../AuthContext";
 import { ConfirmDeleteDialog } from "../components/ConfirmDeleteDialog";
 import { DesignFilePreviewDialog } from "../components/DesignFilePreviewDialog";
+import { PoTrackingCard } from "../components/PoTrackingCard";
 import { ProductionStageInspectionControl } from "../components/ProductionStageInspectionControl";
 import { ProjectDocumentsTab } from "../components/ProjectDocumentsTab";
 import { ProjectItemsTab } from "../components/ProjectItemsTab";
+import {
+  SubprojectsCard,
+  WorkSpecsCard,
+} from "../components/ProjectStructureCards";
+import { ProjectTimelineCard } from "../components/ProjectTimelineCard";
+import { RecordNotesButton, RecordNotesPanel } from "../components/RecordNotes";
 import { StatusBadge } from "../components/StatusBadge";
 import { VendorSelect } from "../components/VendorSelect";
 import { WorkDrawingPreviewDialog } from "../components/WorkDrawingPreviewDialog";
@@ -186,6 +193,7 @@ interface Props {
     drawingId?: string;
   }) => void;
   onViewInvoices?: () => void;
+  onViewProject?: (projectId: string) => void;
   /** Universal cross-module linking (Master ERP Architecture, Phase 2)
    * — opens one exact invoice (App.tsx's navigateToRecord("invoice",
    * id)), distinct from onViewInvoices above which just lands on the
@@ -614,6 +622,7 @@ export function ProjectDetail({
   onGenerateReport,
   onOpenDrawingEditor,
   onViewInvoices,
+  onViewProject,
   onViewInvoice,
   onViewJobCard,
   onViewQuotation,
@@ -2836,6 +2845,21 @@ export function ProjectDetail({
           {/* Tab 1 — Overview */}
           {activeTab === "overview" && (
             <section id="section-overview" className="mt-4 scroll-mt-24">
+              <div className="mb-4 grid gap-4 lg:grid-cols-2">
+                <SubprojectsCard project={project} onOpen={onViewProject} />
+                <WorkSpecsCard project={project} />
+                <PoTrackingCard subjectType="project" subjectId={project.id} />
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="text-base">
+                      Additional information
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <RecordNotesPanel type="project" id={project.id} />
+                  </CardContent>
+                </Card>
+              </div>
               <Card>
                 <CardHeader>
                   <CardTitle className="text-base">Project Overview</CardTitle>
@@ -7842,6 +7866,11 @@ export function ProjectDetail({
                                     <p className="font-mono font-medium">
                                       {po.poNumber}
                                     </p>
+                                    <RecordNotesButton
+                                      type="customer_po"
+                                      id={po.id}
+                                      projectIds={[project.id]}
+                                    />
                                     <p className="text-muted-foreground">
                                       {po.status}
                                       {po.poDate ? ` · ${po.poDate}` : ""}
@@ -8259,6 +8288,9 @@ export function ProjectDetail({
           {/* Timeline Tab */}
           {activeTab === "timeline" && (
             <section id="section-timeline" className="mt-4 scroll-mt-24">
+              <div className="mb-4">
+                <ProjectTimelineCard projectId={project.id} />
+              </div>
               {(() => {
                 const activities = [...(project.activityLog || [])].sort(
                   (a, b) => b.timestamp - a.timestamp,

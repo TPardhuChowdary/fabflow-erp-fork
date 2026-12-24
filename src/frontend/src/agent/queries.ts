@@ -77,6 +77,7 @@ import type {
   Invoice,
   Project,
 } from "@/types";
+import { PROGRAMME_QUERIES } from "./programmeQueries";
 import type { ToolParameterSchema } from "./types";
 
 export interface AgentQueryContext {
@@ -3826,6 +3827,7 @@ export const listInvoicesByStatus: AgentQuery<
 };
 
 export const QUERIES: Record<string, AgentQuery<any, any>> = {
+  ...PROGRAMME_QUERIES,
   searchEmails,
   readEmailMessage,
   searchCustomers,

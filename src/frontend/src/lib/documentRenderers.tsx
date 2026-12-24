@@ -1139,6 +1139,7 @@ export function CompanyPODocContent({ id, po, settings }: CompanyPODocProps) {
       month: "short",
       year: "numeric",
     });
+  const hasHsn = (po.items || []).some((i) => i.hsn?.trim());
   const terms =
     po.termsAndConditions || settings.companyTerms || DEFAULT_PO_TERMS;
 
@@ -1321,6 +1322,17 @@ export function CompanyPODocContent({ id, po, settings }: CompanyPODocProps) {
             <th style={{ padding: "8px 10px", textAlign: "left" }}>
               Description
             </th>
+            {hasHsn && (
+              <th
+                style={{
+                  padding: "8px 10px",
+                  textAlign: "left",
+                  width: "80px",
+                }}
+              >
+                HSN/SAC
+              </th>
+            )}
             <th
               style={{ padding: "8px 10px", textAlign: "right", width: "60px" }}
             >
@@ -1358,8 +1370,12 @@ export function CompanyPODocContent({ id, po, settings }: CompanyPODocProps) {
             >
               <td style={{ padding: "7px 10px", color: "#888" }}>{i + 1}</td>
               <td style={{ padding: "7px 10px", whiteSpace: "pre-line" }}>
-                {item.description}
+                <ItemText
+                  desc={item.description}
+                  secondary={item.secondaryDesc}
+                />
               </td>
+              {hasHsn && <td style={{ padding: "7px 10px" }}>{item.hsn}</td>}
               <td style={{ padding: "7px 10px", textAlign: "right" }}>
                 {item.quantity}
               </td>
@@ -1503,6 +1519,7 @@ export function CompanyPODocContent({ id, po, settings }: CompanyPODocProps) {
           {amountInWords(po.grandTotal ?? 0)}
         </span>
       </div>
+      <HighlightedNotes text={po.notes} />
       {/* TERMS */}
       <div
         style={{

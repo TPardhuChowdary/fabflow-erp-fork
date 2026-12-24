@@ -39,8 +39,17 @@ export interface ToolParameterSchema {
   required: string[];
 }
 
+/** Tool permission meaning "any signed-in user"; row policies still apply. */
+export const ANY_USER = "any_user";
+
+export type AgentChannel = "web" | "whatsapp";
+
 export interface AgentActionContext {
   currentUser: AuthUser;
+  /** Where the question came from; "web" when unset. */
+  channel?: AgentChannel;
+  /** Token counts added up across one turn. */
+  usage?: { inputTokens: number; cachedTokens: number; outputTokens: number };
   /** Set by a restricted channel: the only tools offered or executed. */
   allowedTools?: ReadonlySet<string>;
   /** Extra channel rules appended to the system prompt. */

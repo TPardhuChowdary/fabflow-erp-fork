@@ -96,6 +96,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useAuth } from "../AuthContext";
 import { useTheme } from "../ThemeContext";
+import { AgentKnowledgeCard } from "../components/AgentKnowledgeCard";
 import { CompanyProfilePrintView } from "../components/CompanyProfilePrintView";
 import { ThemePreviewCard } from "../components/ThemePreviewCard";
 import { WhatsAppSettingsCard } from "../components/WhatsAppSettingsCard";
@@ -1066,6 +1067,7 @@ export function Settings() {
           <EmailAccountsCard />
           <SharingSettingsCard />
           <WhatsAppSettingsCard />
+          <AgentKnowledgeCard />
 
           <Card data-ocid="settings.whatsapp.card">
             <CardHeader className="pb-3">

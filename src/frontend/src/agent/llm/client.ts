@@ -67,9 +67,17 @@ export interface AgentChatRequest {
   tools: Array<{ name: string; description: string; input_schema: unknown }>;
 }
 
+export interface LlmUsage {
+  inputTokens: number;
+  cachedTokens: number;
+  outputTokens: number;
+}
+
 export interface AgentChatResponse {
   content: LlmContentBlock[];
   stopReason: string;
+  /** Absent until the updated agent-chat function is deployed. */
+  usage?: LlmUsage;
 }
 
 export type AgentChatResult =

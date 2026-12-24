@@ -1,22 +1,60 @@
-// WhatsApp (official Cloud API) webhook for the read-only FabFlow agent.
-// Deploy with --no-verify-jwt: requests are authenticated by Meta's signature.
+// WhatsApp (official Cloud API) channel for the FabFlow agent.
+// Deploy with --no-verify-jwt: Meta's requests are authenticated by signature,
+// the app's own requests (status check, document delivery) by the user's token.
 // Secrets: WHATSAPP_APP_SECRET and WHATSAPP_VERIFY_TOKEN (required),
 // WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID (to actually send; without
-// them every reply is only recorded as "simulated").
+// them every reply is only recorded as "simulated"), OPENAI_API_KEY (voice).
 import * as supabaseJs from "jsr:@supabase/supabase-js@2";
 import createAgentEngine from "../_shared/agentEngine.js";
 
 const MAX_PER_HOUR = 30;
 const BUCKET = "shared-documents";
+const PENDING_MINUTES = 10;
+const MEDIA_LIMIT: Record<string, number> = {
+  image: 5_242_880,
+  document: 8_388_608,
+  audio: 16_777_216,
+};
+const READABLE: Record<string, string> = { "image/jpeg": "jpg", "image/png": "png", "application/pdf": "pdf" };
+const MEDIA_HOSTS = [".fbsbx.com", ".facebook.com", ".whatsapp.net", ".fbcdn.net"];
+const YES = /^\s*(yes|y|ok|okay|confirm|avunu|అవును|సరే)[\s.!]*$/iu;
+const NO = /^\s*(no|n|cancel|vaddu|వద్దు|కాదు)[\s.!]*$/iu;
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+// the same patterns as agent/memory.ts: a password typed into a chat is not kept
+const redact = (s: string) =>
+  s.replace(/\b(password|passwd|pwd|passcode|otp|pin|api[ _-]?key|secret|token)(\s*(?:is|:|=)\s*)(\S+)/gi, "$1$2[removed]")
+    .replace(/\bsk-[A-Za-z0-9_-]{16,}|\beyJ[A-Za-z0-9_-]{20,}[A-Za-z0-9_.-]*/g, "[removed]");
 
 type Svc = supabaseJs.SupabaseClient;
-export interface AgentReply { text: string; tools: string[]; files: { storagePath: string; fileName: string }[] }
+export interface AgentInput {
+  text: string;
+  history: { role: "user" | "assistant"; text: string }[];
+  attachments?: Record<string, unknown>[];
+  decision?: { pending: unknown; approved: boolean };
+}
+export interface AgentReply {
+  text: string;
+  tools: string[];
+  files: { storagePath: string; fileName: string }[];
+  confirm?: unknown;
+}
 export interface Outgoing { to: string; text?: string; document?: { link: string; filename: string } }
+export interface Sent { status: "sent" | "simulated" | "failed"; id?: string; error?: string }
 export interface Deps {
   svc: Svc;
   env: (key: string) => string | undefined;
-  runAgent: (userId: string, text: string, history: { role: "user" | "assistant"; text: string }[]) => Promise<AgentReply>;
-  send: (m: Outgoing) => Promise<{ status: "sent" | "simulated" | "failed"; error?: string }>;
+  runAgent: (userId: string, input: AgentInput) => Promise<AgentReply>;
+  mayReceive: (userId: string, docType: string) => Promise<boolean>;
+  send: (m: Outgoing) => Promise<Sent>;
+  media: (mediaId: string, limit: number) => Promise<{ bytes: Uint8Array; mime: string } | null>;
+  transcribe: (bytes: Uint8Array, mime: string) => Promise<string | null>;
+  /** the signed-in app user behind a request, with their permission check */
+  appUser: (token: string) => Promise<{ id: string; can: (module: string, action: string) => Promise<boolean> } | null>;
   /** run after the response, so the provider is not kept waiting */
   defer: (work: Promise<unknown>) => void | Promise<unknown>;
 }
@@ -29,29 +67,47 @@ async function validSignature(secret: string, body: string, header: string | nul
   return crypto.subtle.verify("HMAC", key, sig, new TextEncoder().encode(body)); // constant-time
 }
 
+const enabled = async (svc: Svc, org: string) =>
+  (await svc.from("agent_settings").select("whatsapp_enabled").eq("organization_id", org).maybeSingle()).data?.whatsapp_enabled === true;
+
+/** Sends and records one reply. */
+async function deliverReply(d: Deps, base: Record<string, unknown>, to: string, out: Omit<Outgoing, "to">): Promise<Sent> {
+  const r = await d.send({ to, ...out });
+  await d.svc.from("whatsapp_messages").insert({
+    ...base,
+    wa_message_id: r.id ?? null,
+    direction: "out",
+    body: out.text === undefined ? `[document] ${out.document?.filename}` : redact(out.text),
+    status: r.status,
+    error: r.error ?? null,
+  });
+  return r;
+}
+
 // deno-lint-ignore no-explicit-any
 async function processMessage(m: any, d: Deps): Promise<void> {
   const id = String(m?.id ?? "");
   const from = String(m?.from ?? "").replace(/\D/g, "");
   if (!id || !from) return;
   const phone = `+${from}`;
-  const { data: link } = await d.svc.from("whatsapp_links").select("user_id, organization_id").eq("phone_e164", phone).eq("is_active", true).maybeSingle();
+  const { data: link } = await d.svc.from("whatsapp_links").select("id, user_id, organization_id, verify_code, verified_at").eq("phone_e164", phone).eq("is_active", true).maybeSingle();
   // unknown numbers get no reply at all: nothing to confirm to a stranger
   if (!link) return console.warn("whatsapp: ignored a message from an unmapped number");
 
-  const text = m.type === "text" ? String(m.text?.body ?? "").trim().slice(0, 1000) : "";
+  const type = String(m.type ?? "");
+  const typed = String((type === "text" ? m.text?.body : m[type]?.caption) ?? "").trim().slice(0, 1000);
   const base = { organization_id: link.organization_id, user_id: link.user_id, phone };
   // the unique provider id is the lock: a redelivery inserts nothing and stops here
-  const row = await d.svc.from("whatsapp_messages").insert({ ...base, wa_message_id: id, direction: "in", body: text, status: "processing" }).select("id").single();
+  const row = await d.svc.from("whatsapp_messages").insert({ ...base, wa_message_id: id, direction: "in", body: link.verified_at ? redact(typed) : "[verification]", media_type: type === "text" ? null : type, status: "processing" }).select("id").single();
   if (row.error) {
     if (row.error.code !== "23505") console.error("whatsapp: could not record a message:", row.error.code);
     return;
   }
-  const finish = (status: string, error?: string, tools: string[] = []) => d.svc.from("whatsapp_messages").update({ status, error: error ?? null, tools }).eq("id", row.data.id);
-  const reply = async (out: Omit<Outgoing, "to">) => {
-    const r = await d.send({ to: from, ...out });
-    await d.svc.from("whatsapp_messages").insert({ ...base, direction: "out", body: out.text ?? `[document] ${out.document?.filename}`, status: r.status, error: r.error ?? null });
-  };
+  const finish = (status: string, error?: string, tools: string[] = [], body?: string) =>
+    d.svc.from("whatsapp_messages").update({ status, error: error ?? null, tools, ...(body === undefined ? {} : { body }) }).eq("id", row.data.id);
+  const reply = (out: Omit<Outgoing, "to">) => deliverReply(d, base, from, out);
+
+  if (!(await enabled(d.svc, link.organization_id))) return void (await finish("rejected", "assistant is switched off"));
 
   const { count } = await d.svc.from("whatsapp_messages").select("id", { count: "exact", head: true })
     .eq("user_id", link.user_id).eq("direction", "in").gte("created_at", new Date(Date.now() - 3_600_000).toISOString());
@@ -60,36 +116,167 @@ async function processMessage(m: any, d: Deps): Promise<void> {
     if (count === MAX_PER_HOUR + 1) await reply({ text: "That is a lot of questions in one hour. Please try again later." });
     return;
   }
-  if (!text) {
-    await finish("rejected", "not a text message");
-    return reply({ text: "Please send your question as text." });
+
+  // the phone proves it belongs to this person by sending the code FabFlow shows
+  if (!link.verified_at) {
+    // exactly the code: a long message full of guesses does not count
+    if (link.verify_code && typed === link.verify_code) {
+      await d.svc.from("whatsapp_links").update({ verified_at: new Date().toISOString() }).eq("id", link.id);
+      await finish("answered");
+      await reply({ text: "This number is verified. Ask me about your business." });
+    } else {
+      await finish("rejected", "number not verified");
+      await reply({ text: "This number is not verified yet. Send the 6-digit code shown in FabFlow under Settings → WhatsApp assistant." });
+    }
+    return;
   }
+
+  let stored = "";
+  let keep = false;
   try {
+    let text = typed;
+    let heard = "";
+    const attachments: Record<string, unknown>[] = [];
+    if (type !== "text") {
+      const limit = MEDIA_LIMIT[type];
+      const file = limit && m[type]?.id ? await d.media(String(m[type].id), limit) : null;
+      const mime = String(file?.mime ?? "").split(";")[0].trim();
+      if (type === "audio" && file) {
+        heard = (await d.transcribe(file.bytes, mime))?.trim().slice(0, 1000) ?? "";
+        text = heard;
+      } else if (file && READABLE[mime]) {
+        const path = `${link.organization_id}/whatsapp-media/${crypto.randomUUID()}.${READABLE[mime]}`;
+        const up = await d.svc.storage.from(BUCKET).upload(path, file.bytes, { contentType: mime });
+        const signed = up.error ? null : await d.svc.storage.from(BUCKET).createSignedUrl(path, 600);
+        if (!signed || signed.error) throw new Error("could not store the attachment");
+        stored = path;
+        attachments.push({
+          type: mime === "application/pdf" ? "document" : "image",
+          url: signed.data.signedUrl,
+          fileName: String(m[type]?.filename ?? `attachment.${READABLE[mime]}`).slice(0, 120),
+          mimeType: mime,
+          sizeBytes: file.bytes.length,
+        });
+        text ||= "Tell me what is in this file.";
+      }
+    }
+    if (!text) {
+      await finish("rejected", `unreadable ${type} message`);
+      return void (await reply({ text: "I could not read that. Please send text, a voice note, a photo (JPG/PNG) or a PDF." }));
+    }
+
+    // an action waiting for YES: the reply is used once, and anything else drops it
+    let decision: AgentInput["decision"];
+    const { data: waiting } = await d.svc.from("whatsapp_pending_actions").delete().eq("phone", phone).eq("user_id", link.user_id).select("payload, expires_at").maybeSingle();
+    if (waiting && new Date(waiting.expires_at).getTime() > Date.now() && (YES.test(text) || NO.test(text)))
+      decision = { pending: waiting.payload, approved: YES.test(text) };
+
+    let question = text;
+    if (m.context?.id) {
+      const { data: quoted } = await d.svc.from("whatsapp_messages").select("body").eq("wa_message_id", String(m.context.id)).eq("user_id", link.user_id).maybeSingle();
+      if (quoted?.body) question = `(Replying to: "${String(quoted.body).slice(0, 300)}")\n${text}`;
+    }
+
     // context is this user's own exchange from this number in the last 30 minutes
     const { data: past } = await d.svc.from("whatsapp_messages").select("direction, body, status")
       .eq("user_id", link.user_id).eq("phone", phone).neq("id", row.data.id)
       .gte("created_at", new Date(Date.now() - 1_800_000).toISOString()).order("created_at", { ascending: false }).limit(8);
     const history = (past ?? []).reverse()
-      .filter((h) => (h.direction === "out" ? h.status !== "failed" : h.status === "answered"))
+      .filter((h) => h.body && (h.direction === "out" ? h.status !== "failed" : h.status === "answered"))
       .map((h) => ({ role: h.direction === "in" ? "user" as const : "assistant" as const, text: h.body as string }));
-    const answer = await d.runAgent(link.user_id, text, history);
-    await reply({ text: answer.text.slice(0, 4000) });
+
+    const answer = await d.runAgent(link.user_id, { text: question, history, attachments, decision });
+    keep = !!answer.confirm; // the attachment is still needed after YES
+    if (answer.confirm)
+      await d.svc.from("whatsapp_pending_actions").upsert({ phone, user_id: link.user_id, payload: answer.confirm, expires_at: new Date(Date.now() + PENDING_MINUTES * 60_000).toISOString() });
+    await reply({ text: `${heard ? `Heard: "${heard.slice(0, 200)}"\n\n` : ""}${answer.text}`.slice(0, 4000) });
     for (const f of answer.files) {
       const signed = await d.svc.storage.from(BUCKET).createSignedUrl(f.storagePath, 600);
       if (signed.error) await reply({ text: "I could not attach the saved PDF. Please share it from FabFlow." });
       else await reply({ document: { link: signed.data.signedUrl, filename: f.fileName } });
     }
-    await finish("answered", undefined, answer.tools);
+    await finish("answered", undefined, answer.tools, heard ? redact(heard) : undefined);
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
     console.error("whatsapp: could not answer:", why);
     await finish("failed", why.slice(0, 300));
     await reply({ text: "Sorry, I could not get that just now. Please try again." });
+  } finally {
+    // what somebody sent is read once and not kept
+    if (stored && !keep) await d.svc.storage.from(BUCKET).remove([stored]);
   }
+}
+
+/** Meta's delivery receipts for what we sent. A later state never goes back. */
+// deno-lint-ignore no-explicit-any
+async function processStatus(s: any, d: Deps): Promise<void> {
+  const status = String(s?.status ?? "");
+  const earlier: Record<string, string[]> = { delivered: ["sent"], read: ["sent", "delivered"], failed: ["sent", "delivered"] };
+  if (!s?.id || !earlier[status]) return;
+  const why = s.errors?.[0] ? `WhatsApp ${s.errors[0].code}: ${String(s.errors[0].title ?? "").slice(0, 200)}` : null;
+  await d.svc.from("whatsapp_messages").update({ status, ...(why ? { error: why } : {}) })
+    .eq("wa_message_id", String(s.id)).eq("direction", "out").in("status", earlier[status]);
+}
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
+
+/** Sends a PDF the app has just made to the person who asked for it, once. */
+async function deliver(requestId: string, caller: string, d: Deps): Promise<Response> {
+  const { data: me } = await d.svc.from("profiles").select("organization_id, is_active").eq("id", caller).maybeSingle();
+  const { data: req } = await d.svc.from("document_render_requests").select("*").eq("id", requestId).maybeSingle();
+  if (!me?.is_active || !req || req.organization_id !== me.organization_id) return json({ error: "Not found" }, 404);
+  if (req.status !== "ready" || new Date(req.expires_at).getTime() < Date.now()) return json({ error: "Nothing to send" }, 409);
+  const { data: snap } = await d.svc.from("document_snapshots").select("organization_id, doc_type, doc_id, storage_path, file_name").eq("id", req.snapshot_id).maybeSingle();
+  const { data: user } = await d.svc.from("profiles").select("is_active").eq("id", req.user_id).maybeSingle();
+  // the number they last wrote from, still mapped, verified and switched on
+  const { data: last } = await d.svc.from("whatsapp_messages").select("phone").eq("user_id", req.user_id).eq("direction", "in")
+    .gte("created_at", new Date(Date.now() - 23 * 3_600_000).toISOString()).order("created_at", { ascending: false }).limit(1).maybeSingle();
+  const { data: link } = last
+    ? await d.svc.from("whatsapp_links").select("verified_at").eq("phone_e164", last.phone).eq("user_id", req.user_id).eq("is_active", true).maybeSingle()
+    : { data: null };
+  const ok = snap && snap.organization_id === req.organization_id && snap.doc_type === req.doc_type && snap.doc_id === req.doc_id;
+  if (!ok || !user?.is_active || !link?.verified_at || !(await enabled(d.svc, req.organization_id)) || !(await d.mayReceive(req.user_id, req.doc_type).catch(() => false))) {
+    await d.svc.from("document_render_requests").update({ status: "failed", error: "Not allowed to send any more" }).eq("id", requestId);
+    return json({ error: "Not allowed" }, 403);
+  }
+  // claim it, so two tabs cannot send it twice
+  const claim = await d.svc.from("document_render_requests").update({ status: "sent" }).eq("id", requestId).eq("status", "ready").select("id");
+  if (!claim.data?.length) return json({ status: "already sent" });
+  const base = { organization_id: req.organization_id, user_id: req.user_id, phone: last!.phone };
+  const signed = await d.svc.storage.from(BUCKET).createSignedUrl(snap.storage_path, 600);
+  const r = signed.error ? { status: "failed" as const } : await deliverReply(d, base, last!.phone.slice(1), { document: { link: signed.data.signedUrl, filename: snap.file_name } });
+  if (r.status === "failed") await d.svc.from("document_render_requests").update({ status: "failed", error: "WhatsApp did not accept the file" }).eq("id", requestId);
+  return json({ status: r.status });
+}
+
+/** Requests from the signed-in FabFlow app. */
+async function fromApp(req: Request, body: string, d: Deps): Promise<Response> {
+  const user = await d.appUser(req.headers.get("authorization")!.replace(/^Bearer /i, ""));
+  if (!user) return json({ error: "Not authenticated" }, 401);
+  let ask: { deliver?: unknown; status?: unknown };
+  try {
+    ask = JSON.parse(body);
+  } catch {
+    return json({ error: "Bad request" }, 400);
+  }
+  if (ask.status === true) {
+    if (!(await user.can("settings", "edit"))) return json({ error: "Not allowed" }, 403);
+    // only whether each secret is present, never its value
+    const has = (k: string) => !!d.env(k);
+    return json({
+      signature: has("WHATSAPP_APP_SECRET"),
+      verifyToken: has("WHATSAPP_VERIFY_TOKEN"),
+      sending: has("WHATSAPP_ACCESS_TOKEN") && has("WHATSAPP_PHONE_NUMBER_ID"),
+      voice: has("OPENAI_API_KEY"),
+    });
+  }
+  if (typeof ask.deliver === "string" && /^[0-9a-f-]{36}$/i.test(ask.deliver)) return deliver(ask.deliver, user.id, d);
+  return json({ error: "Bad request" }, 400);
 }
 
 export async function handle(req: Request, d: Deps): Promise<Response> {
   const url = new URL(req.url);
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
   if (req.method === "GET") {
     const token = d.env("WHATSAPP_VERIFY_TOKEN");
     if (token && url.searchParams.get("hub.mode") === "subscribe" && url.searchParams.get("hub.verify_token") === token)
@@ -99,6 +286,7 @@ export async function handle(req: Request, d: Deps): Promise<Response> {
   if (req.method !== "POST") return new Response("Method not allowed", { status: 405 });
   if (Number(req.headers.get("content-length") ?? 0) > 262_144) return new Response("Too large", { status: 413 });
   const body = await req.text();
+  if (!req.headers.has("x-hub-signature-256") && req.headers.has("authorization")) return fromApp(req, body, d);
   const secret = d.env("WHATSAPP_APP_SECRET");
   // no secret configured = nothing is accepted
   if (!secret || !(await validSignature(secret, body, req.headers.get("x-hub-signature-256")))) return new Response("Unauthorized", { status: 401 });
@@ -111,8 +299,13 @@ export async function handle(req: Request, d: Deps): Promise<Response> {
   }
   const ours = d.env("WHATSAPP_PHONE_NUMBER_ID");
   // deno-lint-ignore no-explicit-any
-  const messages = (payload.entry ?? []).flatMap((e: any) => e.changes ?? []).filter((c: any) => !ours || c.value?.metadata?.phone_number_id === ours).flatMap((c: any) => c.value?.messages ?? []).slice(0, 10);
+  const changes = (payload.entry ?? []).flatMap((e: any) => e.changes ?? []).filter((c: any) => !ours || c.value?.metadata?.phone_number_id === ours);
+  // deno-lint-ignore no-explicit-any
+  const messages = changes.flatMap((c: any) => c.value?.messages ?? []).slice(0, 10);
+  // deno-lint-ignore no-explicit-any
+  const statuses = changes.flatMap((c: any) => c.value?.statuses ?? []).slice(0, 50);
   await d.defer((async () => {
+    for (const s of statuses) await processStatus(s, d);
     for (const m of messages) await processMessage(m, d);
   })().catch((e) => console.error("whatsapp:", e instanceof Error ? e.message : e)));
   return new Response("OK");
@@ -128,7 +321,7 @@ export function freshAgent(supabaseUrl: string, anonKey: string) {
   };
   const engine = createAgentEngine(require, { env: { SUPABASE_URL: supabaseUrl, SUPABASE_ANON_KEY: anonKey, NODE_ENV: "production" } }, storage, undefined, undefined);
   return engine as unknown as {
-    answer: (input: { accessToken: string; refreshToken: string; userId: string; text: string; history: { role: "user" | "assistant"; text: string }[] }) => Promise<AgentReply>;
+    answer: (input: AgentInput & { accessToken: string; refreshToken: string; userId: string }) => Promise<AgentReply>;
   };
 }
 
@@ -136,30 +329,77 @@ export function liveDeps(env: (key: string) => string | undefined): Deps {
   const url = env("SUPABASE_URL")!;
   const anonKey = env("SUPABASE_ANON_KEY")!;
   const svc = supabaseJs.createClient(url, env("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
+  const graph = `https://graph.facebook.com/${env("WHATSAPP_API_VERSION") ?? "v27.0"}`;
+  // a short-lived session for the mapped user, so row-level security applies to every read
+  const signIn = async (userId: string) => {
+    const user = await svc.auth.admin.getUserById(userId);
+    if (!user.data.user?.email) throw new Error("User account not found");
+    const link = await svc.auth.admin.generateLink({ type: "magiclink", email: user.data.user.email }); // sends no email
+    if (link.error) throw new Error("Could not create a session");
+    const anon = supabaseJs.createClient(url, anonKey, { auth: { persistSession: false, autoRefreshToken: false } });
+    const { data, error } = await anon.auth.verifyOtp({ type: "magiclink", token_hash: link.data.properties.hashed_token });
+    if (error || !data.session) throw new Error("Could not create a session");
+    return { client: anon, session: data.session };
+  };
   return {
     svc,
     env,
-    // a short-lived session for the mapped user, so row-level security applies to every read
-    runAgent: async (userId, text, history) => {
-      const user = await svc.auth.admin.getUserById(userId);
-      if (!user.data.user?.email) throw new Error("User account not found");
-      const link = await svc.auth.admin.generateLink({ type: "magiclink", email: user.data.user.email }); // sends no email
-      if (link.error) throw new Error("Could not create a session");
-      const anon = supabaseJs.createClient(url, anonKey, { auth: { persistSession: false, autoRefreshToken: false } });
-      const { data, error } = await anon.auth.verifyOtp({ type: "magiclink", token_hash: link.data.properties.hashed_token });
-      if (error || !data.session) throw new Error("Could not create a session");
-      return freshAgent(url, anonKey).answer({ accessToken: data.session.access_token, refreshToken: data.session.refresh_token, userId, text, history });
+    runAgent: async (userId, input) => {
+      const { session } = await signIn(userId);
+      return freshAgent(url, anonKey).answer({ ...input, accessToken: session.access_token, refreshToken: session.refresh_token, userId });
+    },
+    mayReceive: async (userId, docType) => {
+      const { client } = await signIn(userId);
+      return (await client.rpc("document_allowed", { p_doc_type: docType })).data === true;
     },
     send: async ({ to, text, document }) => {
       const token = env("WHATSAPP_ACCESS_TOKEN");
       const phoneId = env("WHATSAPP_PHONE_NUMBER_ID");
       if (!token || !phoneId) return { status: "simulated" };
-      const res = await fetch(`https://graph.facebook.com/${env("WHATSAPP_API_VERSION") ?? "v27.0"}/${phoneId}/messages`, {
+      const res = await fetch(`${graph}/${phoneId}/messages`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify({ messaging_product: "whatsapp", to, ...(document ? { type: "document", document } : { type: "text", text: { body: text } }) }),
       });
-      return res.ok ? { status: "sent" } : { status: "failed", error: `WhatsApp returned ${res.status}` };
+      if (!res.ok) return { status: "failed", error: `WhatsApp returned ${res.status}` };
+      return { status: "sent", id: (await res.json().catch(() => null))?.messages?.[0]?.id };
+    },
+    media: async (mediaId, limit) => {
+      const token = env("WHATSAPP_ACCESS_TOKEN");
+      if (!token || !/^[0-9A-Za-z_-]{1,128}$/.test(mediaId)) return null;
+      const headers = { Authorization: `Bearer ${token}` };
+      const meta = await fetch(`${graph}/${mediaId}`, { headers }).then((r) => (r.ok ? r.json() : null));
+      if (!meta?.url || Number(meta.file_size ?? 0) > limit) return null;
+      const at = new URL(meta.url);
+      // the token is only ever sent to Meta's own hosts
+      if (at.protocol !== "https:" || !MEDIA_HOSTS.some((h) => at.hostname.endsWith(h))) return null;
+      const res = await fetch(at, { headers });
+      if (!res.ok) return null;
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      return bytes.length > limit ? null : { bytes, mime: String(meta.mime_type ?? "") };
+    },
+    transcribe: async (bytes, mime) => {
+      const key = env("OPENAI_API_KEY");
+      if (!key) return null;
+      const form = new FormData();
+      const ext = mime.includes("ogg") ? "ogg" : mime.includes("mpeg") ? "mp3" : "m4a";
+      form.append("file", new Blob([bytes as BlobPart], { type: mime }), `voice.${ext}`);
+      form.append("model", "gpt-4o-mini-transcribe");
+      const res = await fetch("https://api.openai.com/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${key}` }, body: form });
+      if (!res.ok) {
+        console.error("whatsapp: transcription failed with", res.status);
+        return null;
+      }
+      return (await res.json().catch(() => null))?.text ?? null;
+    },
+    appUser: async (token) => {
+      const { data } = await svc.auth.getUser(token);
+      if (!data.user) return null;
+      const as = supabaseJs.createClient(url, anonKey, { auth: { persistSession: false }, global: { headers: { Authorization: `Bearer ${token}` } } });
+      return {
+        id: data.user.id,
+        can: async (module, action) => (await as.rpc("has_permission", { p_module: module, p_action: action })).data === true,
+      };
     },
     // deno-lint-ignore no-explicit-any
     defer: (work) => ((globalThis as any).EdgeRuntime?.waitUntil ? void (globalThis as any).EdgeRuntime.waitUntil(work) : work),

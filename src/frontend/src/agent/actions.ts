@@ -121,6 +121,8 @@ import type {
   TenderRequirementCategory,
   ToolStatus,
 } from "@/types";
+import { MEMORY_ACTIONS } from "./memoryTools";
+import { ANY_USER } from "./types";
 import type {
   AgentAction,
   AgentActionContext,
@@ -5642,6 +5644,7 @@ export const resolveEmailAlert: AgentAction = {
 };
 
 export const AGENT_ACTIONS: Record<string, AgentAction> = {
+  ...MEMORY_ACTIONS,
   findCustomer,
   createCustomer,
   updateCustomer,
@@ -5704,7 +5707,10 @@ export async function runAction(
   if (!action) {
     return { ok: false, message: `Unknown action "${actionName}".` };
   }
-  if (!hasPermission(ctx.currentUser, action.permission)) {
+  if (
+    action.permission !== ANY_USER &&
+    !hasPermission(ctx.currentUser, action.permission)
+  ) {
     return {
       ok: false,
       message: `Blocked: you don't have permission (${action.permission}) to do this.`,

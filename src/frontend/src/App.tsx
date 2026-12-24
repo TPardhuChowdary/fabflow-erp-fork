@@ -9,6 +9,7 @@ import {
 } from "./RecentWorkspacesContext";
 import type { LlmMessage } from "./agent/llm/client";
 import type { PendingToolCall } from "./agent/llm/orchestrator";
+import { DocumentSnapshotWorker } from "./components/DocumentSnapshotWorker";
 import { ForcePasswordChangeScreen } from "./components/ForcePasswordChangeScreen";
 import { InvoicePrintView } from "./components/InvoicePrintView";
 import { Layout } from "./components/Layout";
@@ -890,6 +891,7 @@ function AppInner() {
       </Layout>
       <Toaster richColors position="top-right" />
       <ShareHost />
+      <DocumentSnapshotWorker />
       <InvoicePrintView
         invoice={selectedInvoice}
         customer={

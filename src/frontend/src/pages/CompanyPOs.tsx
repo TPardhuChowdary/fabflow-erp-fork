@@ -26,6 +26,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { listPoProjectIdsRemote } from "@/lib/companyPoProjectsApi";
 import {
   allocateDocumentNumber,
   renameDocumentNumber,
@@ -60,6 +61,7 @@ import { toast } from "sonner";
 import { useAuth } from "../AuthContext";
 import { CompanyPOPrintView } from "../components/CompanyPOPrintView";
 import { ConfirmDeleteDialog } from "../components/ConfirmDeleteDialog";
+import { LineDescription } from "../components/LineDescription";
 import { ReceiveCompanyPoItemDialog } from "../components/ReceiveCompanyPoItemDialog";
 import { VendorSelect } from "../components/VendorSelect";
 import { RowActions } from "../components/ui/row-actions";
@@ -74,6 +76,7 @@ import {
   handleDownload as triggerDownload,
 } from "../lib/documentUtils";
 import { autoGrow } from "../lib/utils";
+import { sharedLabel } from "../lib/workSpecs";
 
 import {
   canCreate,
@@ -187,8 +190,11 @@ function CompanyPOsInner() {
     updateCompanyPO,
     deleteCompanyPO,
     vendors,
+    projects,
     settings,
   } = useStore();
+  // text of the projects this PO is linked to, offered by "Restore from project"
+  const [linkedText, setLinkedText] = useState("");
 
   const safePos = companyPOs || [];
   const safeVendors = vendors || [];
@@ -321,6 +327,7 @@ function CompanyPOsInner() {
     setForm(defaultForm);
     setFormItems([emptyItem()]);
     setFormFile(undefined);
+    setLinkedText("");
     setDialogOpen(true);
   };
 
@@ -342,6 +349,10 @@ function CompanyPOsInner() {
     });
     setFormItems((po.items || []).map((i) => ({ ...i })));
     setFormFile(po.file);
+    setLinkedText("");
+    void listPoProjectIdsRemote(po.id).then((ids) =>
+      setLinkedText(sharedLabel(projects.filter((p) => ids.includes(p.id)))),
+    );
     // Task 6 - manual document-number editing.
     setEditCpoNumber(po.cpoNumber);
     setDialogOpen(true);
@@ -922,7 +933,11 @@ function CompanyPOsInner() {
 
       {/* Create/Edit Dialog */}
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent size="xl" data-ocid="company-po.dialog">
+        <DialogContent
+          size="xl"
+          className="grid-cols-1"
+          data-ocid="company-po.dialog"
+        >
           <DialogHeader>
             <DialogTitle>
               {editing ? "Edit Purchase Order" : "New Company Purchase Order"}
@@ -1100,7 +1115,10 @@ function CompanyPOsInner() {
                     <Table>
                       <TableHeader>
                         <TableRow>
-                          <TableHead>Description</TableHead>
+                          <TableHead className="min-w-56">
+                            Description
+                          </TableHead>
+                          <TableHead className="w-24">HSN/SAC</TableHead>
                           <TableHead className="w-20">Qty</TableHead>
                           <TableHead className="w-20">Unit</TableHead>
                           <TableHead className="w-24">Rate</TableHead>
@@ -1111,20 +1129,29 @@ function CompanyPOsInner() {
                       <TableBody>
                         {formItems.map((item) => (
                           <TableRow key={item.id}>
-                            <TableCell className="p-1">
-                              <Textarea
-                                ref={(el) => autoGrow(el)}
-                                rows={item.description.split("\n").length}
-                                value={item.description}
-                                onChange={(e) =>
-                                  updateItem(
-                                    item.id,
-                                    "description",
-                                    e.target.value,
-                                  )
+                            <TableCell className="p-1 align-top">
+                              <LineDescription
+                                desc={item.description}
+                                secondary={item.secondaryDesc}
+                                projectText={linkedText}
+                                projects={projects}
+                                onDesc={(v) =>
+                                  updateItem(item.id, "description", v)
                                 }
-                                placeholder="Description"
-                                className="min-h-8 py-1.5"
+                                onSecondary={(v) =>
+                                  updateItem(item.id, "secondaryDesc", v)
+                                }
+                                idPrefix="company_pos.item"
+                              />
+                            </TableCell>
+                            <TableCell className="p-1">
+                              <Input
+                                aria-label="HSN/SAC"
+                                value={item.hsn ?? ""}
+                                onChange={(e) =>
+                                  updateItem(item.id, "hsn", e.target.value)
+                                }
+                                className="h-8"
                               />
                             </TableCell>
                             <TableCell className="p-1">
@@ -1342,14 +1369,14 @@ function CompanyPOsInner() {
 
               {/* Notes */}
               <div>
-                <Label>Notes (optional)</Label>
+                <Label>Notes (optional, printed on the PO)</Label>
                 <Textarea
                   rows={2}
                   value={form.notes}
                   onChange={(e) =>
                     setForm((f) => ({ ...f, notes: e.target.value }))
                   }
-                  placeholder="Internal notes"
+                  placeholder="Printed on the purchase order as NOTE:-"
                 />
               </div>
             </div>

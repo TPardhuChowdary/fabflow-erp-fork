@@ -32,7 +32,7 @@ const inr = (n: number) => `₹${n.toLocaleString("en-IN")}`;
 const MONEY = ["taxable", "gst", "gross", "paid", "outstanding"] as const;
 
 /** One table of the project and everything under it. Money columns only when allowed. */
-function consolidatedReport(
+export function consolidatedReport(
   root: Project,
   rows: Project[],
   money?: ReturnType<typeof hierarchyMoney>,

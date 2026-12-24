@@ -9,8 +9,10 @@ import { X } from "lucide-react";
 import type React from "react";
 
 import { amountInWords } from "../lib/amountInWords";
+import { HighlightedNotes } from "../lib/documentRenderers";
 import { useStore } from "../store";
 import type { CompanyPO } from "../types";
+import { ItemText } from "./ItemText";
 
 interface Props {
   po: CompanyPO | null;
@@ -28,6 +30,8 @@ export function CompanyPOPrintView({ po, open, onClose }: Props) {
   const { settings } = useStore();
 
   if (!po) return null;
+
+  const hasHsn = (po.items || []).some((i) => i.hsn?.trim());
 
   const fmtDate = (ts: number) =>
     new Date(ts).toLocaleDateString("en-IN", {
@@ -286,6 +290,17 @@ export function CompanyPOPrintView({ po, open, onClose }: Props) {
                 <th style={{ padding: "8px 10px", textAlign: "left" }}>
                   Description
                 </th>
+                {hasHsn && (
+                  <th
+                    style={{
+                      padding: "8px 10px",
+                      textAlign: "left",
+                      width: "80px",
+                    }}
+                  >
+                    HSN/SAC
+                  </th>
+                )}
                 <th
                   style={{
                     padding: "8px 10px",
@@ -328,7 +343,7 @@ export function CompanyPOPrintView({ po, open, onClose }: Props) {
               {(po.items || []).length === 0 && (
                 <tr>
                   <td
-                    colSpan={6}
+                    colSpan={hasHsn ? 7 : 6}
                     style={{
                       padding: "16px",
                       textAlign: "center",
@@ -352,8 +367,14 @@ export function CompanyPOPrintView({ po, open, onClose }: Props) {
                     {i + 1}
                   </td>
                   <td style={{ padding: "7px 10px", whiteSpace: "pre-line" }}>
-                    {item.description}
+                    <ItemText
+                      desc={item.description}
+                      secondary={item.secondaryDesc}
+                    />
                   </td>
+                  {hasHsn && (
+                    <td style={{ padding: "7px 10px" }}>{item.hsn}</td>
+                  )}
                   <td style={{ padding: "7px 10px", textAlign: "right" }}>
                     {item.quantity}
                   </td>
@@ -497,6 +518,7 @@ export function CompanyPOPrintView({ po, open, onClose }: Props) {
               {amountInWords(po.grandTotal ?? 0)}
             </span>
           </div>
+          <HighlightedNotes text={po.notes} />
           {/* ===== TERMS & CONDITIONS ===== */}
           <div
             style={{

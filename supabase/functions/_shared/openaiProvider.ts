@@ -296,6 +296,11 @@ export class OpenAIProvider implements ChatProvider {
     return {
       content: fromResponsesOutput(parsed.output ?? []),
       stopReason: parsed.status ?? "completed",
+      usage: {
+        inputTokens: parsed.usage?.input_tokens ?? 0,
+        cachedTokens: parsed.usage?.input_tokens_details?.cached_tokens ?? 0,
+        outputTokens: parsed.usage?.output_tokens ?? 0,
+      },
     };
   }
 }

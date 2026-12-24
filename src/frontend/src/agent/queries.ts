@@ -77,8 +77,10 @@ import type {
   Invoice,
   Project,
 } from "@/types";
+import { BUSINESS_QUERIES } from "./businessQueries";
+import { MEMORY_QUERIES } from "./memoryTools";
 import { PROGRAMME_QUERIES } from "./programmeQueries";
-import type { ToolParameterSchema } from "./types";
+import { ANY_USER, type ToolParameterSchema } from "./types";
 
 export interface AgentQueryContext {
   currentUser: AuthUser;
@@ -3828,6 +3830,8 @@ export const listInvoicesByStatus: AgentQuery<
 
 export const QUERIES: Record<string, AgentQuery<any, any>> = {
   ...PROGRAMME_QUERIES,
+  ...BUSINESS_QUERIES,
+  ...MEMORY_QUERIES,
   searchEmails,
   readEmailMessage,
   searchCustomers,
@@ -3883,7 +3887,10 @@ export async function runQuery(
 ): Promise<AgentQueryResult<unknown>> {
   const query = QUERIES[queryName];
   if (!query) return { ok: false, message: `Unknown query "${queryName}".` };
-  if (!hasPermission(ctx.currentUser, query.permission)) {
+  if (
+    query.permission !== ANY_USER &&
+    !hasPermission(ctx.currentUser, query.permission)
+  ) {
     return {
       ok: false,
       message: `Blocked: you don't have permission (${query.permission}) to see this.`,

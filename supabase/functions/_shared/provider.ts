@@ -52,6 +52,8 @@ export interface ChatRequest {
 export interface ChatResponse {
   content: ChatContentBlock[];
   stopReason: string;
+  /** Token counts only; no content. */
+  usage?: { inputTokens: number; cachedTokens: number; outputTokens: number };
 }
 
 export interface ChatProvider {

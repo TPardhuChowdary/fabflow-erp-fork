@@ -1872,6 +1872,10 @@ export interface CompanyPOItem {
   // completed/saved for it.
   pendingGuidedCreation?: boolean;
   receivedAt?: number;
+  /** Optional; printed only when at least one line has it. */
+  hsn?: string;
+  /** Muted text under the description, editable per document. */
+  secondaryDesc?: string;
 }
 
 export interface CompanyPO {

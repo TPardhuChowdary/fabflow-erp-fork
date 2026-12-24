@@ -51,3 +51,15 @@ export async function setCompanyPoLinkRemote(
         .eq("project_id", projectId);
   return error ? { ok: false, error: error.message } : { ok: true };
 }
+
+/** Projects one Company PO is linked to; [] when none or not readable. */
+export async function listPoProjectIdsRemote(
+  companyPoId: string,
+): Promise<string[]> {
+  if (!isSupabaseConfigured) return [];
+  const { data } = await getSupabase()
+    .from("company_po_projects")
+    .select("project_id")
+    .eq("company_po_id", companyPoId);
+  return (data ?? []).map((r) => r.project_id as string);
+}

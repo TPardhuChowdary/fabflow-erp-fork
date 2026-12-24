@@ -53,9 +53,12 @@ eq(
   ["Job Work", "Bending Only"],
 );
 eq(
-  "built-ins include every requested example except Custom",
-  DEFAULT_WORK_CATEGORIES.length,
-  10,
+  "built-ins: every requested example except Custom, plus Powder Coating",
+  [
+    DEFAULT_WORK_CATEGORIES.length,
+    DEFAULT_WORK_CATEGORIES.includes("Powder Coating"),
+  ],
+  [11, true],
 );
 
 // Work Category is INTERNAL: no customer-facing renderer may read it.

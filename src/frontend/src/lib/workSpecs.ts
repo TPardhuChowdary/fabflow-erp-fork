@@ -48,3 +48,11 @@ export const categoryLabel = (
       return `${w.category} ${/^\{[\s\S]*\}$/.test(d) ? d : `{${d}}`}`;
     })
     .join(" + ");
+
+/** The label all these (same-named) projects share; "" if none or they differ. */
+export const sharedLabel = (
+  projects: Parameters<typeof categoryLabel>[0][],
+): string => {
+  const texts = new Set(projects.map(categoryLabel));
+  return texts.size === 1 ? [...texts][0] : "";
+};

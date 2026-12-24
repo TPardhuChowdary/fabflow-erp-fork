@@ -379,10 +379,6 @@ export function Invoices({
   };
 
   // All project names for Description dropdown — use customer-visible names
-  const projectNames = (projects || [])
-    .map((p) => getCustomerVisibleName(p))
-    .filter(Boolean);
-
   const sorted = [...(invoices || [])].sort(
     (a, b) => b.createdAt - a.createdAt,
   );
@@ -2032,7 +2028,7 @@ export function Invoices({
                             );
                             return p ? categoryLabel(p) : "";
                           })()}
-                          names={projectNames}
+                          projects={projects || []}
                           onDesc={(v) => updateItem(idx, "desc", v)}
                           onSecondary={(v) =>
                             updateItem(idx, "secondaryDesc", v)

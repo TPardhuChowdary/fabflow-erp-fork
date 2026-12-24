@@ -386,10 +386,6 @@ export function Quotations({
   const [revisionMode, setRevisionMode] = useState(false);
 
   // All project names for Description dropdown — use customer-visible names
-  const projectNames = (projects || [])
-    .map((p) => getCustomerVisibleName(p))
-    .filter(Boolean);
-
   const sorted = [...(quotations || [])].sort(
     (a, b) => b.createdAt - a.createdAt,
   );
@@ -1751,7 +1747,7 @@ export function Quotations({
                             );
                             return p ? categoryLabel(p) : "";
                           })()}
-                          names={projectNames}
+                          projects={projects || []}
                           readOnly={isLocked}
                           onDesc={(v) => updateItem(idx, "desc", v)}
                           onSecondary={(v) =>

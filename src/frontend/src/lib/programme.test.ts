@@ -17,7 +17,12 @@ import {
   hierarchyMoney,
 } from "./projectHierarchy";
 import { buildTimeline, delays, durations, istDate } from "./timeline";
-import { categoryLabel, cleanWorkSpecs, withDetail } from "./workSpecs";
+import {
+  categoryLabel,
+  cleanWorkSpecs,
+  sharedLabel,
+  withDetail,
+} from "./workSpecs";
 
 let fail = 0;
 const eq = (name: string, got: unknown, want: unknown) => {
@@ -410,6 +415,16 @@ eq(
   "typing a new detail replaces the internal one",
   categoryLabel({ workSpecs: [withDetail(internal, "RAL 7022")] }),
   "Powder Coating {RAL 7022}",
+);
+
+eq(
+  "a picked name fills the text its projects share, else nothing",
+  [
+    sharedLabel([{ workCategory: "Job Work" }, { workCategory: "Job Work" }]),
+    sharedLabel([{ workCategory: "Job Work" }, { workCategory: "Assembly" }]),
+    sharedLabel([]),
+  ],
+  ["Job Work", "", ""],
 );
 
 if (fail) {

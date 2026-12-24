@@ -53,6 +53,7 @@ import { useAuth } from "../AuthContext";
 import { ConfirmDeleteDialog } from "../components/ConfirmDeleteDialog";
 import { DcToInvoiceDialog } from "../components/ConversionDialogs";
 import { DeliveryChallanPrintView } from "../components/DeliveryChallanPrintView";
+import { SecondaryText } from "../components/LineDescription";
 import { StatusBadge } from "../components/StatusBadge";
 import { RowActions } from "../components/ui/row-actions";
 import { SearchableSelect } from "../components/ui/searchable-select";
@@ -61,6 +62,7 @@ import {
   printDocument,
   handleDownload as triggerDownload,
 } from "../lib/documentUtils";
+import { categoryLabel } from "../lib/workSpecs";
 
 import { todayIST } from "@/lib/businessDate";
 import {
@@ -109,6 +111,7 @@ interface DCForm {
   dispatchDate: string;
   receiverName: string;
   dispatchQtys: Record<string, number>;
+  secondary: Record<string, string>;
   useCustomerAddress: boolean;
   customDeliveryAddress: string;
 }
@@ -128,6 +131,7 @@ const emptyForm = (): DCForm => ({
   dispatchDate: todayIST(),
   receiverName: "",
   dispatchQtys: {},
+  secondary: {},
   useCustomerAddress: true,
   customDeliveryAddress: "",
 });
@@ -256,6 +260,7 @@ export function DeliveryChallans({
   const [editDcNo, setEditDcNo] = useState("");
   const [editForm, setEditForm] = useState<{
     qtys: Record<string, number>;
+    secondary: Record<string, string>;
     dispatchMethod: DispatchMethod;
     vehicleNo: string;
     driverName: string;
@@ -270,6 +275,7 @@ export function DeliveryChallans({
     customDeliveryAddress: string;
   }>({
     qtys: {},
+    secondary: {},
     dispatchMethod: "Company Vehicle",
     vehicleNo: "",
     driverName: "",
@@ -453,6 +459,7 @@ export function DeliveryChallans({
     }
     setEditForm({
       qtys,
+      secondary: {},
       dispatchMethod: challan.dispatchMethod ?? "Company Vehicle",
       vehicleNo: challan.vehicleNo || "",
       driverName: challan.driverName || "",
@@ -557,6 +564,9 @@ export function DeliveryChallans({
       ).map((entry) => ({
         ...entry,
         dispatchQty: editForm.qtys[entry.projectId] ?? entry.dispatchQty,
+        secondaryDesc:
+          (editForm.secondary[entry.projectId] ?? entry.secondaryDesc) ||
+          undefined,
       }));
 
       const updated: DeliveryChallan = {
@@ -803,6 +813,10 @@ export function DeliveryChallans({
         (pid) => ({
           projectId: pid,
           dispatchQty: form.dispatchQtys[pid] || 0,
+          secondaryDesc:
+            (form.secondary[pid] ??
+              categoryLabel(safeProjects.find((p) => p.id === pid) ?? {})) ||
+            undefined,
         }),
       );
 
@@ -1175,7 +1189,7 @@ export function DeliveryChallans({
         }}
       >
         <DialogContent
-          className="max-w-2xl max-h-[90vh] overflow-y-auto"
+          className="sm:max-w-3xl max-h-[90vh] overflow-y-auto"
           data-ocid="delivery_challans.edit.dialog"
         >
           <DialogHeader>
@@ -1483,10 +1497,30 @@ export function DeliveryChallans({
                                 );
                                 return (
                                   <TableRow key={entry.projectId}>
-                                    <TableCell className="text-xs font-medium">
+                                    <TableCell className="whitespace-pre-line text-xs font-medium">
                                       {proj
                                         ? getCustomerVisibleName(proj)
                                         : entry.projectId}
+                                      <SecondaryText
+                                        flush
+                                        value={
+                                          editForm.secondary[entry.projectId] ??
+                                          entry.secondaryDesc ??
+                                          ""
+                                        }
+                                        projectText={
+                                          proj ? categoryLabel(proj) : ""
+                                        }
+                                        onChange={(v) =>
+                                          setEditForm((f) => ({
+                                            ...f,
+                                            secondary: {
+                                              ...f.secondary,
+                                              [entry.projectId]: v,
+                                            },
+                                          }))
+                                        }
+                                      />
                                     </TableCell>
                                     <TableCell className="text-right">
                                       <div className="flex flex-col items-end gap-1">
@@ -1571,7 +1605,7 @@ export function DeliveryChallans({
         }}
       >
         <DialogContent
-          className="max-w-3xl max-h-[90vh] overflow-y-auto"
+          className="sm:max-w-3xl max-h-[90vh] overflow-y-auto"
           data-ocid="delivery_challans.dialog"
         >
           <DialogHeader>
@@ -1757,7 +1791,7 @@ export function DeliveryChallans({
                             const remaining = getRemaining(p);
                             return (
                               <TableRow key={pid}>
-                                <TableCell className="text-xs font-medium">
+                                <TableCell className="whitespace-pre-line text-xs font-medium">
                                   {getCustomerVisibleName(p)}
                                   {p.internalOrderCode && (
                                     <span className="ml-1 font-mono text-[10px] text-warning">
@@ -1769,6 +1803,22 @@ export function DeliveryChallans({
                                       (\u26A0 no total qty)
                                     </span>
                                   )}
+                                  <SecondaryText
+                                    flush
+                                    value={
+                                      form.secondary[pid] ?? categoryLabel(p)
+                                    }
+                                    projectText={categoryLabel(p)}
+                                    onChange={(v) =>
+                                      setForm((f) => ({
+                                        ...f,
+                                        secondary: {
+                                          ...f.secondary,
+                                          [pid]: v,
+                                        },
+                                      }))
+                                    }
+                                  />
                                 </TableCell>
                                 <TableCell className="text-xs text-right">
                                   {totalQty}

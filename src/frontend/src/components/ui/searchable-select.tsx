@@ -179,7 +179,9 @@ export function SearchableSelect({
                   {renderOption ? (
                     renderOption(o)
                   ) : (
-                    <span className="flex-1 truncate">{o.label}</span>
+                    <span className="flex-1 whitespace-pre-line break-words">
+                      {o.label}
+                    </span>
                   )}
                 </CommandItem>
               ))}

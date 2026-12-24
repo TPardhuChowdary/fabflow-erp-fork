@@ -17,7 +17,7 @@ import {
   hierarchyMoney,
 } from "./projectHierarchy";
 import { buildTimeline, delays, durations, istDate } from "./timeline";
-import { categoryLabel, cleanWorkSpecs } from "./workSpecs";
+import { categoryLabel, cleanWorkSpecs, withDetail } from "./workSpecs";
 
 let fail = 0;
 const eq = (name: string, got: unknown, want: unknown) => {
@@ -95,8 +95,24 @@ eq(
   categoryLabel({ workCategory: "Job Work" }),
   "Job Work",
 );
+const jobAndCoat = (detail: string) => ({
+  workSpecs: [
+    { category: "Job Work", specs: [] },
+    withDetail({ category: "Powder Coating", specs: [] }, detail),
+  ],
+});
 eq(
-  "clean drops blanks, keeps order, internal by default",
+  "categories join with a plus, details in braces",
+  categoryLabel(jobAndCoat("RAL 7022")),
+  "Job Work + Powder Coating {RAL 7022}",
+);
+eq(
+  "typed braces are not doubled, line breaks are kept",
+  categoryLabel(jobAndCoat("{RAL 7022\nUMBRA GREY}")),
+  "Job Work + Powder Coating {RAL 7022\nUMBRA GREY}",
+);
+eq(
+  "clean drops blanks, keeps order",
   cleanWorkSpecs([
     {
       category: " Powder Coating ",
@@ -110,7 +126,6 @@ eq(
   [
     {
       category: "Powder Coating",
-      customerVisible: false,
       specs: [{ label: "Shade", value: "RAL 7035" }],
     },
   ],
@@ -372,10 +387,29 @@ eq(
 );
 eq(
   "no delay is claimed from data the user cannot see",
-  delays(t, data, "2026-12-24", new Set(["invoice_issued", "payment_received"] as const)).map(
-    (d) => d.kind,
-  ),
+  delays(
+    t,
+    data,
+    "2026-12-24",
+    new Set(["invoice_issued", "payment_received"] as const),
+  ).map((d) => d.kind),
   ["production"],
+);
+
+const internal = {
+  category: "Powder Coating",
+  specs: [{ label: "Cost", value: "internal only" }],
+  customerVisible: false,
+};
+eq(
+  "a detail saved as internal never reaches a label or a document",
+  categoryLabel({ workSpecs: cleanWorkSpecs([internal]) }),
+  "Powder Coating",
+);
+eq(
+  "typing a new detail replaces the internal one",
+  categoryLabel({ workSpecs: [withDetail(internal, "RAL 7022")] }),
+  "Powder Coating {RAL 7022}",
 );
 
 if (fail) {

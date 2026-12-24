@@ -3,7 +3,6 @@
 import type { ReactElement } from "react";
 import { htmlToPdfFile, pdfFileName, renderToHtml } from "../documentPdf";
 import { printHtml } from "../documentUtils";
-import { loadRecordNotes } from "../recordNotes";
 import {
   SHARE_DOC_LABEL,
   type ShareContact,
@@ -39,7 +38,6 @@ export function renderedShareDoc(r: Rendered): ShareDoc {
     amountText: r.amountText,
     contacts: r.contacts,
     getFile: async () => {
-      await loadRecordNotes();
       const f = await htmlToPdfFile(renderToHtml(r.element()), fileName);
       return { blob: f.blob, fileName: f.fileName };
     },

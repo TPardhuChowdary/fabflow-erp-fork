@@ -147,6 +147,9 @@ function toInvoiceItemFields(item: InvLineItem, invoiceId?: string) {
     // Only sent when set so lines without a PO link never depend on the
     // master_po_item_id column.
     ...(item.masterPoItemId ? { master_po_item_id: item.masterPoItemId } : {}),
+    ...(item.secondaryDesc
+      ? { secondary_description: item.secondaryDesc }
+      : {}),
   };
 }
 
@@ -212,6 +215,7 @@ async function replaceInvoiceItems(
         price: i.rate,
         project_id: i.projectId || null,
         master_po_item_id: i.masterPoItemId || null,
+        secondary_description: i.secondaryDesc || null,
       })),
     });
     return error ? { error: error.message } : {};

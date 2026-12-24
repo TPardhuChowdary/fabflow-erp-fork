@@ -8,6 +8,7 @@ import {
 import { X } from "lucide-react";
 import type React from "react";
 import { useEffect, useState } from "react";
+import { ItemText } from "./ItemText";
 
 import { amountInWords } from "../lib/amountInWords";
 import {
@@ -19,9 +20,7 @@ import { referenceDateLabel, referenceLabel } from "../lib/invoiceReferences";
 import { effectiveInvoiceTerms } from "../lib/termsConditions";
 import { useStore } from "../store";
 import type { Customer, Invoice } from "../types";
-import { CustomerNotes } from "./CustomerNotes";
 import { EwayBillIndicator } from "./EwayBillIndicator";
-import { RecordNotesButton } from "./RecordNotes";
 import type { RelatedDocumentGroup } from "./RelatedDocuments";
 import { RelatedDocuments } from "./RelatedDocuments";
 
@@ -136,16 +135,6 @@ export function InvoicePrintView({
             )}
           </DialogTitle>
         </DialogHeader>
-        <div className="no-print flex justify-end">
-          <RecordNotesButton
-            type="invoice"
-            id={invoice.id}
-            projectIds={[
-              invoice.projectId,
-              ...(invoice.lineItems ?? []).map((l) => l.projectId),
-            ]}
-          />
-        </div>
 
         {/* Action buttons — hidden during PDF capture */}
         <div
@@ -543,7 +532,9 @@ export function InvoicePrintView({
                   <td style={{ padding: "7px 10px", color: "#888" }}>
                     {i + 1}
                   </td>
-                  <td style={{ padding: "7px 10px" }}>{item.desc}</td>
+                  <td style={{ padding: "7px 10px" }}>
+                    <ItemText desc={item.desc} secondary={item.secondaryDesc} />
+                  </td>
                   <td
                     style={{
                       padding: "7px 10px",
@@ -683,7 +674,6 @@ export function InvoicePrintView({
           </div>
 
           <HighlightedNotes text={invoice.notes?.trim()} />
-          <CustomerNotes type="invoice" id={invoice.id} />
 
           {/* ===== BANK DETAILS + TERMS ===== */}
           <div

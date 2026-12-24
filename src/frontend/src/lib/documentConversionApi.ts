@@ -216,7 +216,10 @@ export interface DcAllocation {
 
 export interface DcToInvoiceInput {
   dcs: DcAllocation[];
-  lineItems: Pick<InvLineItem, "desc" | "hsn" | "qty" | "rate">[];
+  lineItems: Pick<
+    InvLineItem,
+    "desc" | "hsn" | "qty" | "rate" | "secondaryDesc"
+  >[];
   cgstRate?: number;
   sgstRate?: number;
   igstRate?: number;

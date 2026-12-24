@@ -9,6 +9,8 @@ import {
   type PoItemBalance,
   getPoItemBalancesRemote,
 } from "../lib/purchaseOrdersApi";
+import { categoryLabel } from "../lib/workSpecs";
+import { useStore } from "../store";
 import {
   type InvLineItem,
   type InvoicePurchaseOrder,
@@ -132,8 +134,12 @@ export function InvoiceReferences({
   const addLine = (po: MasterPO, itemId: string, remaining: number) => {
     const it = po.items?.find((i) => i.id === itemId);
     if (!it) return;
+    const project = useStore
+      .getState()
+      .projects.find((x) => x.id === (it.projectId ?? po.projectId));
     const line: InvLineItem = {
       desc: it.description,
+      secondaryDesc: (project && categoryLabel(project)) || undefined,
       hsn: it.hsn ?? "",
       qty: remaining,
       rate: it.unitPrice,

@@ -280,6 +280,17 @@ textarea {
   }
 }
 
+/* A span wider than the grid adds hidden columns that run off the screen. */
+.form-grid > .col-span-3 {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 639px) {
+  .form-grid > .col-span-2 {
+    grid-column: 1 / -1;
+  }
+}
+
 /* ─── LINE ITEM ROW SYSTEM ───────────────────── */
 /* Used for invoice/quotation line item rows inside scroll-x containers */
 .line-item-row {
@@ -369,9 +380,13 @@ textarea {
 
 /* ─── RESPONSIVE LINE ITEM GRID (NEW) ───────── */
 /* Replaces grid-cols-12 + scroll-x for invoice/quotation line items */
+.line-item > * {
+  min-width: 0;
+}
+
 .line-item {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 10px;
   border: 1px solid #eee;
@@ -381,8 +396,9 @@ textarea {
 
 @media (min-width: 640px) {
   .line-item {
-    grid-template-columns: 2fr 1fr 1fr 1fr auto;
-    align-items: end;
+    /* minmax(0, …): a long description wraps instead of widening its column */
+    grid-template-columns: minmax(0, 3fr) repeat(3, minmax(4.5rem, 1fr)) 6rem;
+    align-items: start;
   }
 }
 

@@ -199,3 +199,12 @@ export function generateDocumentFilename(
 function sanitizeFilenameSegment(s: string): string {
   return s.replace(/[\\/:*?"<>|]/g, "-").trim();
 }
+
+/** Ref callback: grow a textarea to its content, wrapped lines included
+ * (this Tailwind version has no field-sizing utility). */
+export function autoGrow(el: HTMLTextAreaElement | null) {
+  if (!el) return;
+  el.style.height = "auto";
+  if (el.scrollHeight)
+    el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
+}

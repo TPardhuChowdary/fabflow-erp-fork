@@ -24,9 +24,11 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { Textarea } from "@/components/ui/textarea";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
+import { autoGrow } from "../lib/utils";
 import type { ProjectItem, ProjectItemStatus } from "../types";
 
 interface Props {
@@ -286,9 +288,11 @@ export function ProjectItemsTab({
             </div>
             <div>
               <Label className="text-xs">Description (optional)</Label>
-              <Input
+              <Textarea
+                ref={(el) => autoGrow(el)}
                 data-ocid="project-detail.items.description.input"
-                className="mt-1 h-8 text-sm"
+                rows={1}
+                className="mt-1 min-h-8 py-1.5 text-sm"
                 placeholder="Short description"
                 value={form.description}
                 onChange={(e) =>

@@ -46,7 +46,10 @@ import { suggestTax } from "@/lib/taxRegime";
 import type { DeliveryChallan, InvLineItem, Invoice, Quotation } from "@/types";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { updateDeliveryChallanRemote } from "../lib/deliveryChallansApi";
+import { autoGrow, getCustomerVisibleName } from "../lib/utils";
 import { useStore } from "../store";
+import { SecondaryText } from "./LineDescription";
 
 const CATEGORY_MESSAGE: Record<ConversionErrorCategory, string> = {
   permission_denied: "You don't have permission to do this.",
@@ -105,14 +108,18 @@ function RemainingSummary({
 // A minimal line-item editor shared by both invoice-creating dialogs —
 // same InvLineItem shape the real Invoices.tsx form already uses, just a
 // smaller surface (desc/hsn/qty/rate only, no per-item project link).
+/** dcId / dcText mark a line that was filled in from a challan. */
+type DcLine = Pick<
+  InvLineItem,
+  "desc" | "hsn" | "qty" | "rate" | "secondaryDesc"
+> & { dcId?: string; dcText?: string };
+
 function LineItemsEditor({
   items,
   onChange,
 }: {
-  items: Pick<InvLineItem, "desc" | "hsn" | "qty" | "rate">[];
-  onChange: (
-    items: Pick<InvLineItem, "desc" | "hsn" | "qty" | "rate">[],
-  ) => void;
+  items: DcLine[];
+  onChange: (items: DcLine[]) => void;
 }) {
   const { settings } = useStore();
   const update = (i: number, patch: Partial<InvLineItem>) => {
@@ -123,15 +130,26 @@ function LineItemsEditor({
       <Label>Line Items</Label>
       {items.map((item, i) => (
         <div
-          key={`${i}-${item.desc}`}
-          className="grid grid-cols-12 gap-1 items-center"
+          // biome-ignore lint/suspicious/noArrayIndexKey: keying on the text would remount on every keystroke
+          key={i}
+          className="grid grid-cols-12 gap-1 items-start"
         >
-          <Input
-            className="col-span-5 h-8 text-xs"
-            placeholder="Description"
-            value={item.desc}
-            onChange={(e) => update(i, { desc: e.target.value })}
-          />
+          <div className="col-span-5 min-w-0">
+            <Textarea
+              ref={(el) => autoGrow(el)}
+              rows={item.desc.split("\n").length}
+              className="min-h-8 py-1.5 text-xs md:text-xs"
+              placeholder="Description"
+              value={item.desc}
+              onChange={(e) => update(i, { desc: e.target.value })}
+            />
+            <SecondaryText
+              value={item.secondaryDesc ?? ""}
+              projectText={item.dcText}
+              onChange={(v) => update(i, { secondaryDesc: v || undefined })}
+              ocid={`dc_to_invoice.line.${i}.secondary`}
+            />
+          </div>
           <Input
             className="col-span-2 h-8 text-xs"
             placeholder="HSN"
@@ -235,13 +253,29 @@ export function QuotationToDcDialog({
       dispatchDate,
       vehicleNo: vehicleNo || undefined,
     });
-    setSubmitting(false);
     if (res.status !== "success" || !res.data) {
+      setSubmitting(false);
       toast.error(friendlyError(res.error, res.errorCategory));
       return;
     }
-    toast.success(`Delivery Challan ${res.data.dcNo} created`);
-    onCreated(res.data);
+    // The server builds the challan, so copy the quotation's line text after.
+    let dc = res.data;
+    const text = new Map(
+      (quotation.lineItems ?? []).map((l) => [l.projectId, l.secondaryDesc]),
+    );
+    if (dc.projectEntries?.some((e) => text.get(e.projectId))) {
+      const saved = await updateDeliveryChallanRemote({
+        ...dc,
+        projectEntries: dc.projectEntries.map((e) => ({
+          ...e,
+          secondaryDesc: text.get(e.projectId),
+        })),
+      });
+      if (saved.status === "success" && saved.data) dc = saved.data;
+    }
+    setSubmitting(false);
+    toast.success(`Delivery Challan ${dc.dcNo} created`);
+    onCreated(dc);
     onClose();
   };
 
@@ -339,9 +373,9 @@ export function DcToInvoiceDialog({
     Record<string, { total: number; consumed: number; remaining: number }>
   >({});
   const [loadingRemaining, setLoadingRemaining] = useState(false);
-  const [lineItems, setLineItems] = useState<
-    Pick<InvLineItem, "desc" | "hsn" | "qty" | "rate">[]
-  >([{ desc: "", hsn: "", qty: 1, rate: 0 }]);
+  const [lineItems, setLineItems] = useState<DcLine[]>([
+    { desc: "", hsn: "", qty: 1, rate: 0 },
+  ]);
   const [paymentTerms, setPaymentTerms] = useState("30 days");
   const [invoiceType, setInvoiceType] = useState<"tax" | "proforma">("tax");
   const [termsAndConditions, setTermsAndConditions] = useState("");
@@ -357,12 +391,34 @@ export function DcToInvoiceDialog({
     buyerGstin: dcCustomer?.gstin,
   });
 
+  // One invoice line per project on the challan, keeping the challan's own
+  // secondary text. Rates are not on a challan, so they are left to enter.
+  const linesFromDc = (dc: DeliveryChallan): DcLine[] => {
+    const { projects, settings } = useStore.getState();
+    return (dc.projectEntries ?? []).flatMap((e) => {
+      const p = projects.find((x) => x.id === e.projectId);
+      if (!p) return [];
+      return {
+        desc: getCustomerVisibleName(p),
+        hsn: resolveHsn(p, settings),
+        qty: e.dispatchQty,
+        rate: 0,
+        secondaryDesc: e.secondaryDesc,
+        dcId: dc.id,
+        dcText: e.secondaryDesc,
+      };
+    });
+  };
+  const blankLine = (): DcLine => ({ desc: "", hsn: "", qty: 1, rate: 0 });
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refill only when the dialog opens for a challan
   useEffect(() => {
     if (!open || !primaryDc) return;
     setSelectedIds([primaryDc.id]);
     setQuantities({});
     setRemainingById({});
-    setLineItems([{ desc: "", hsn: "", qty: 1, rate: 0 }]);
+    const lines = linesFromDc(primaryDc);
+    setLineItems(lines.length ? lines : [blankLine()]);
     setTermsAndConditions("");
   }, [open, primaryDc]);
 
@@ -386,6 +442,17 @@ export function DcToInvoiceDialog({
   if (!primaryDc) return null;
 
   const toggleDc = (id: string) => {
+    // add or drop that challan's lines, keeping anything already typed
+    const added = selectedIds.includes(id)
+      ? []
+      : otherEligibleDcs.filter((d) => d.id === id).flatMap(linesFromDc);
+    setLineItems((prev) => {
+      const kept = prev.filter(
+        (li) => li.dcId !== id && (li.desc.trim() || !added.length),
+      );
+      const next = [...kept, ...added];
+      return next.length ? next : [blankLine()];
+    });
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
     );
@@ -419,6 +486,10 @@ export function DcToInvoiceDialog({
       );
       return;
     }
+    if (lineItems.some((li) => li.dcId && !li.rate)) {
+      toast.error("Enter the rate for each line filled from the challan.");
+      return;
+    }
     if (invoiceType === "tax" && !tax.rates) {
       toast.error(
         `GST rates could not be chosen: ${tax.missing.join(", ")} not set. Set them, or create this invoice from the Invoices page where the rates can be entered.`,
@@ -429,7 +500,7 @@ export function DcToInvoiceDialog({
     const res = await convertDcToInvoiceRemote({
       invoiceDate: todayIST(), // else the database stamps its own UTC date
       dcs: allocations,
-      lineItems,
+      lineItems: lineItems.map(({ dcId, dcText, ...li }) => li),
       cgstRate: tax.rates?.cgstRate ?? 0,
       sgstRate: tax.rates?.sgstRate ?? 0,
       igstRate: tax.rates?.igstRate ?? 0,
@@ -449,7 +520,7 @@ export function DcToInvoiceDialog({
 
   return (
     <Dialog open={open} onOpenChange={(v) => !v && onClose()}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>Create Invoice from {primaryDc.dcNo}</DialogTitle>
         </DialogHeader>

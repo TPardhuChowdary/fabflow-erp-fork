@@ -17,6 +17,7 @@ import { MultiSelectPopover } from "@/components/ui/multi-select-popover";
 import { getCustomerVisibleName } from "@/lib/utils";
 import { useStore } from "@/store";
 import type { Project } from "@/types";
+import { categoryLabel } from "../lib/workSpecs";
 
 function rankedProjectOptions(projects: Project[], customerId: string) {
   const own = customerId
@@ -29,15 +30,15 @@ function rankedProjectOptions(projects: Project[], customerId: string) {
     ...own.map((p) => ({
       value: p.id,
       label: getCustomerVisibleName(p),
-      secondary: p.workCategory,
-      searchText: `${p.projectNo} ${p.workCategory ?? ""}`,
+      secondary: categoryLabel(p),
+      searchText: `${p.projectNo} ${categoryLabel(p)}`,
       badge: "This Customer",
     })),
     ...rest.map((p) => ({
       value: p.id,
       label: getCustomerVisibleName(p),
-      secondary: p.workCategory,
-      searchText: `${p.projectNo} ${p.workCategory ?? ""}`,
+      secondary: categoryLabel(p),
+      searchText: `${p.projectNo} ${categoryLabel(p)}`,
     })),
   ];
 }

@@ -3341,7 +3341,7 @@ export const INVOICE_COLUMNS =
 
 export const INVOICE_ITEM_COLUMNS =
   "id, invoice_id, description, hsn, quantity, price, project_id, " +
-  "master_po_item_id, created_at";
+  "master_po_item_id, secondary_description, created_at";
 
 export interface InvoiceItemRow {
   id: string;
@@ -3352,6 +3352,7 @@ export interface InvoiceItemRow {
   price: number;
   project_id: string | null;
   master_po_item_id: string | null;
+  secondary_description?: string | null;
   created_at: string;
 }
 
@@ -3440,6 +3441,7 @@ export function transformInvoiceItemRow(row: InvoiceItemRow): InvLineItem {
     amount: (row.quantity ?? 0) * (row.price ?? 0),
     projectId: row.project_id ?? undefined,
     masterPoItemId: row.master_po_item_id ?? undefined,
+    secondaryDesc: row.secondary_description ?? undefined,
   };
 }
 

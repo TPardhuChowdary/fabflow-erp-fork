@@ -58,11 +58,16 @@ import {
   deleteProjectRemote,
   updateProjectRemote,
 } from "../lib/projectsApi";
+import { autoGrow } from "../lib/utils";
 import { getCustomerVisibleName, getProjectSearchText } from "../lib/utils";
-import { categoryLabel } from "../lib/workSpecs";
+import {
+  categoryLabel,
+  cleanWorkSpecs,
+  effectiveWorkSpecs,
+} from "../lib/workSpecs";
 import { canCreate, canDelete, canEdit, canView } from "../permissions";
 import { useStore } from "../store";
-import type { Project } from "../types";
+import type { Project, WorkSpec } from "../types";
 
 // Phase 57 (Group 2, Master Monster Prompt) — work type classification.
 // Quantity is only genuinely optional for the three "not necessarily a
@@ -166,7 +171,7 @@ export function Projects({ onViewProject }: Props) {
     workDescription: "",
     totalQty: "",
     workType: "full_manufacturing" as NonNullable<Project["workType"]>,
-    workCategory: undefined as string | undefined,
+    workSpecs: [] as WorkSpec[],
     defaultHsn: "",
   });
 
@@ -287,7 +292,8 @@ export function Projects({ onViewProject }: Props) {
         workDescription: form.workDescription.trim(),
         totalQty: form.totalQty ? Number(form.totalQty) : undefined,
         workType: form.workType,
-        workCategory: form.workCategory,
+        workCategory: cleanWorkSpecs(form.workSpecs)[0]?.category,
+        workSpecs: cleanWorkSpecs(form.workSpecs),
         defaultHsn: form.defaultHsn,
         productionVersion: "v2",
       });
@@ -316,7 +322,7 @@ export function Projects({ onViewProject }: Props) {
         workDescription: "",
         totalQty: "",
         workType: "full_manufacturing",
-        workCategory: undefined,
+        workSpecs: [],
         defaultHsn: "",
       });
     } finally {
@@ -369,6 +375,10 @@ export function Projects({ onViewProject }: Props) {
       // together).
       const result = await updateProjectRemote({
         ...editForm,
+        ...(editForm.workSpecs && {
+          workSpecs: cleanWorkSpecs(editForm.workSpecs),
+          workCategory: cleanWorkSpecs(editForm.workSpecs)[0]?.category,
+        }),
         projectNo: originalProjectNo,
       });
       if (result.status === "unauthenticated") {
@@ -604,7 +614,7 @@ export function Projects({ onViewProject }: Props) {
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-sm font-medium truncate">
+                      <span className="text-sm font-medium whitespace-pre-line">
                         {getCustomerVisibleName(p)}
                       </span>
                       {p.projectType === "REPEAT_ORDER" &&
@@ -624,7 +634,7 @@ export function Projects({ onViewProject }: Props) {
                       </p>
                     )}
                     {categoryLabel(p) && (
-                      <p className="text-[11px] leading-tight text-muted-foreground truncate">
+                      <p className="text-[11px] leading-tight text-muted-foreground whitespace-pre-line">
                         {categoryLabel(p)}
                       </p>
                     )}
@@ -800,9 +810,11 @@ export function Projects({ onViewProject }: Props) {
                     <TableCell className="text-sm">
                       {customer?.name ?? "—"}
                     </TableCell>
-                    <TableCell className="text-sm font-medium">
+                    <TableCell className="text-sm font-medium whitespace-normal min-w-[14rem] max-w-[26rem]">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span>{getCustomerVisibleName(p)}</span>
+                        <span className="min-w-0 break-words whitespace-pre-line">
+                          {getCustomerVisibleName(p)}
+                        </span>
                         {p.projectType === "REPEAT_ORDER" &&
                           p.internalOrderCode && (
                             <span className="font-mono text-[10px] text-info bg-info/10 border border-info/30 px-1.5 py-0.5 rounded shrink-0">
@@ -820,7 +832,7 @@ export function Projects({ onViewProject }: Props) {
                         </p>
                       )}
                       {categoryLabel(p) && (
-                        <div className="text-[11px] leading-tight font-normal text-muted-foreground">
+                        <div className="text-[11px] leading-tight font-normal text-muted-foreground whitespace-pre-line">
                           {categoryLabel(p)}
                         </div>
                       )}
@@ -924,8 +936,11 @@ export function Projects({ onViewProject }: Props) {
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="proj-name">Project Name *</Label>
-                <Input
+                <Textarea
+                  ref={(el) => autoGrow(el)}
                   id="proj-name"
+                  rows={1}
+                  className="min-h-9"
                   placeholder="e.g. MS Enclosure Set"
                   value={form.projectName}
                   onChange={(e) =>
@@ -962,7 +977,7 @@ export function Projects({ onViewProject }: Props) {
               </div>
               <ProjectCategoryFields
                 idPrefix="projects.new"
-                workCategory={form.workCategory}
+                workSpecs={form.workSpecs}
                 defaultHsn={form.defaultHsn}
                 onChange={(patch) => setForm((f) => ({ ...f, ...patch }))}
               />
@@ -1079,7 +1094,10 @@ export function Projects({ onViewProject }: Props) {
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="edit-proj-name">Project Name *</Label>
-                  <Input
+                  <Textarea
+                    ref={(el) => autoGrow(el)}
+                    rows={1}
+                    className="min-h-9"
                     id="edit-proj-name"
                     placeholder="e.g. MS Enclosure Set"
                     value={editForm.projectName}
@@ -1123,10 +1141,22 @@ export function Projects({ onViewProject }: Props) {
                 <ProjectCategoryFields
                   key={editForm.id}
                   idPrefix="projects.edit"
-                  workCategory={editForm.workCategory}
+                  workSpecs={effectiveWorkSpecs(editForm)}
                   defaultHsn={editForm.defaultHsn}
                   onChange={(patch) =>
-                    setEditForm((f) => (f ? { ...f, ...patch } : f))
+                    setEditForm((f) =>
+                      f
+                        ? {
+                            ...f,
+                            ...patch,
+                            // else removing every category would fall back
+                            // to the old single field and bring one back
+                            ...(patch.workSpecs && {
+                              workCategory: patch.workSpecs[0]?.category,
+                            }),
+                          }
+                        : f,
+                    )
                   }
                 />
                 <div className="space-y-1.5">

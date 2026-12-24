@@ -8,6 +8,7 @@ export const DEFAULT_WORK_CATEGORIES = [
   "Complete Manufacturing",
   "Job Work",
   "Job Work + Powder Coating",
+  "Powder Coating",
   "Powder Coating Only",
   "Development Only",
   "Sample Manufacturing",

@@ -100,11 +100,11 @@ export function ProjectSelect({
                     {p.projectNo}
                   </span>
                   <span className="flex-1 min-w-0">
-                    <span className="block truncate">
+                    <span className="block whitespace-pre-line break-words">
                       {getCustomerVisibleName(p)}
                     </span>
                     {categoryLabel(p) && (
-                      <span className="block truncate text-[10px] text-muted-foreground">
+                      <span className="block whitespace-pre-line text-[10px] text-muted-foreground">
                         {categoryLabel(p)}
                       </span>
                     )}

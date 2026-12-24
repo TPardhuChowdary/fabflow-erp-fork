@@ -1,7 +1,7 @@
-// Data access for subprojects, work specs, PO follow-up and milestones.
+// Data access for subprojects, PO follow-up and milestones.
 // Row-level security decides what is allowed; errors are thrown with the
 // server's message so the screen can show it.
-import type { PoFollowup, ProjectMilestone, WorkSpec } from "../types";
+import type { PoFollowup, ProjectMilestone } from "../types";
 import { getSupabase } from "./supabaseClient";
 
 export function check<T>(r: { data: T; error: { message: string } | null }): T {
@@ -27,12 +27,6 @@ async function updateProjectColumns(
 
 export const setMainProject = (id: string, mainId: string | null) =>
   updateProjectColumns(id, { main_project_id: mainId });
-
-export const saveProjectWorkSpecs = (id: string, specs: WorkSpec[]) =>
-  updateProjectColumns(id, {
-    work_specs: specs,
-    work_category: specs[0]?.category ?? null,
-  });
 
 type FollowupRow = {
   id: string;

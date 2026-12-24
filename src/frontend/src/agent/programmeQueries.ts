@@ -17,7 +17,6 @@ import {
 } from "@/lib/programmeApi";
 import { projectCommercial } from "@/lib/projectCommercial";
 import { hierarchyMoney, subprojectsOf } from "@/lib/projectHierarchy";
-import { loadRecordNotes, notesFor, useRecordNotes } from "@/lib/recordNotes";
 import { buildTimeline, delays, durations } from "@/lib/timeline";
 import { effectiveWorkSpecs } from "@/lib/workSpecs";
 import { hasPermission } from "@/permissions";
@@ -76,7 +75,7 @@ function timelineOf(
 const getProjectProgress: AgentQuery<{ project: string }> = {
   name: "getProjectProgress",
   description:
-    "One project: its parent and subprojects, consolidated billing, work categories and specifications, customer PO coverage, milestone timeline, durations, delays and recorded notes.",
+    "One project: its parent and subprojects, consolidated billing, work categories, customer PO coverage, milestone timeline, durations, delays and recorded notes.",
   permission: "projects.view",
   parameters: {
     type: "object",
@@ -94,7 +93,6 @@ const getProjectProgress: AgentQuery<{ project: string }> = {
       await listMilestones(found.id),
       ctx.currentUser,
     );
-    await loadRecordNotes(true);
     const money = canViewFinancials(ctx.currentUser)
       ? hierarchyMoney(found.id, s.projects, s.invoices)
       : undefined;
@@ -129,15 +127,6 @@ const getProjectProgress: AgentQuery<{ project: string }> = {
         })),
         durations: durations(t, todayIST()),
         delays: late,
-        notes: notesFor(
-          useRecordNotes.getState().notes,
-          "project",
-          found.id,
-        ).map((n) => ({
-          title: n.title,
-          text: n.body,
-          customerVisible: n.customerVisible,
-        })),
       },
     };
   },

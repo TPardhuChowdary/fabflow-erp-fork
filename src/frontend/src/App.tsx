@@ -15,7 +15,6 @@ import { Layout } from "./components/Layout";
 import { QuotationPrintView } from "./components/QuotationPrintView";
 import { DrawingEditorPage } from "./drawingEditor/pages/DrawingEditorPage";
 import { useSupabaseHydration } from "./hooks/useSupabaseHydration";
-import { loadRecordNotes, resetRecordNotes } from "./lib/recordNotes";
 import { getTenderDocumentSignedUrl } from "./lib/tendersApi";
 import { AgentPage } from "./pages/AgentPage";
 import type { AiChatEntry } from "./pages/AgentPage";
@@ -82,12 +81,6 @@ function AppInner() {
   // Supabase Auth session and safely no-ops if none exists (see
   // useSupabaseHydration.ts for the full rationale).
   useSupabaseHydration();
-  // documents print customer-visible notes, so have them before anything renders
-  // biome-ignore lint/correctness/useExhaustiveDependencies: reload only when the signed-in user changes
-  useEffect(() => {
-    resetRecordNotes();
-    if (currentUser) loadRecordNotes(true).catch((e) => console.error(e));
-  }, [currentUser?.id]);
   const [page, setPage] = useState<Page>("dashboard");
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>("");
   const [selectedProjectId, setSelectedProjectId] = useState<string>("");

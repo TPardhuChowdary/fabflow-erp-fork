@@ -53,6 +53,7 @@ import { useAuth } from "../AuthContext";
 import { ConfirmDeleteDialog } from "../components/ConfirmDeleteDialog";
 import { EwayBillIndicator } from "../components/EwayBillIndicator";
 import { InvoicePrintView } from "../components/InvoicePrintView";
+import { LineDescription } from "../components/LineDescription";
 import { StatusBadge } from "../components/StatusBadge";
 import { RowActions } from "../components/ui/row-actions";
 import { resolveHsn } from "../lib/defaultHsn";
@@ -74,6 +75,7 @@ import {
   quotationDraftFields,
 } from "../lib/quotationDraft";
 import { effectiveInvoiceTerms } from "../lib/termsConditions";
+import { categoryLabel } from "../lib/workSpecs";
 
 import { todayIST } from "@/lib/businessDate";
 import { isOverdueInvoice, overdueDays } from "@/lib/invoiceFinancials";
@@ -521,6 +523,7 @@ export function Invoices({
             rate: li.unitPrice || 0,
             amount: li.qty * (li.unitPrice || 0),
             projectId: li.projectId,
+            secondaryDesc: li.secondaryDesc,
           }))
         : undefined;
     setForm((p) => {
@@ -1488,7 +1491,7 @@ export function Invoices({
         }}
       >
         <DialogContent
-          className="max-w-4xl w-[95vw] max-h-[90vh] flex flex-col overflow-hidden"
+          className="sm:max-w-4xl w-[95vw] max-h-[90vh] flex flex-col overflow-hidden"
           data-ocid="invoices.dialog"
         >
           <DialogHeader>
@@ -1947,6 +1950,7 @@ export function Invoices({
                         const newLines: InvLineItem[] = toAdd.map((proj) => ({
                           ...newItem(resolveHsn(proj, settings)),
                           desc: getCustomerVisibleName(proj),
+                          secondaryDesc: categoryLabel(proj) || undefined,
                           projectId: proj.id,
                         }));
                         setForm((p) => ({
@@ -1981,7 +1985,10 @@ export function Invoices({
                   {/* Header row — only visible on sm+ screens */}
                   <div
                     className="hidden sm:grid sm:gap-1 sm:text-[10px] sm:font-semibold sm:text-muted-foreground sm:px-2 sm:pb-1"
-                    style={{ gridTemplateColumns: "2fr 1fr 1fr 1fr auto" }}
+                    style={{
+                      gridTemplateColumns:
+                        "minmax(0, 3fr) repeat(3, minmax(4.5rem, 1fr)) 6rem",
+                    }}
                   >
                     <span>Description</span>
                     <span>HSN</span>
@@ -2009,27 +2016,28 @@ export function Invoices({
                             return (
                               <Badge
                                 variant="secondary"
-                                className="mb-1 block w-fit truncate text-[10px] font-normal"
+                                className="mb-1 block w-fit max-w-full truncate text-[10px] font-normal"
                                 data-ocid={`invoices.form.item.${idx + 1}.project_chip`}
                               >
                                 {getCustomerVisibleName(linkedProject)}
                               </Badge>
                             );
                           })()}
-                        <SearchableSelect
-                          value={li.desc}
-                          onChange={(val) => updateItem(idx, "desc", val)}
-                          options={projectNames.map((name) => ({
-                            value: name,
-                            label: name,
-                          }))}
-                          creatable
-                          createLabel={(text) => `Use "${text}"`}
-                          placeholder="Description"
-                          searchPlaceholder="Search project names or type…"
-                          emptyText="No matching project names — type to use free text."
-                          className="h-7 text-xs w-full"
-                          data-ocid={`invoices.form.item.${idx + 1}.description.select`}
+                        <LineDescription
+                          desc={li.desc}
+                          secondary={li.secondaryDesc}
+                          projectText={(() => {
+                            const p = (projects || []).find(
+                              (x) => x.id === li.projectId,
+                            );
+                            return p ? categoryLabel(p) : "";
+                          })()}
+                          names={projectNames}
+                          onDesc={(v) => updateItem(idx, "desc", v)}
+                          onSecondary={(v) =>
+                            updateItem(idx, "secondaryDesc", v)
+                          }
+                          idPrefix={`invoices.form.item.${idx + 1}`}
                         />
                       </div>
                       {/* HSN */}

@@ -14,6 +14,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { todayIST } from "../lib/businessDate";
 import { createMasterPORemote } from "../lib/purchaseOrdersApi";
+import { autoGrow } from "../lib/utils";
 import { useStore } from "../store";
 import type { MasterPO, MasterPOItem, PurchaseAttachment } from "../types";
 import { CustomerSelect } from "./CustomerSelect";
@@ -261,8 +262,10 @@ export function CustomerPODialog({ open, onClose }: Props) {
             <div className="mt-1 space-y-1.5">
               {items.map((it, idx) => (
                 <div key={it.key} className="flex flex-wrap items-center gap-2">
-                  <Input
-                    className="h-8 min-w-40 flex-1 text-sm"
+                  <Textarea
+                    ref={(el) => autoGrow(el)}
+                    rows={it.description.split("\n").length}
+                    className="min-h-8 min-w-40 flex-1 py-1 text-sm"
                     placeholder="Description"
                     value={it.description}
                     onChange={(e) =>

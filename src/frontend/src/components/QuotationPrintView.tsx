@@ -7,6 +7,7 @@ import {
 } from "@/components/ui/dialog";
 import { X } from "lucide-react";
 import type React from "react";
+import { ItemText } from "./ItemText";
 
 import { amountInWords } from "../lib/amountInWords";
 import { HighlightedNotes } from "../lib/documentRenderers";
@@ -372,7 +373,9 @@ export function QuotationPrintView({
                   <td style={{ padding: "7px 10px", color: "#888" }}>
                     {i + 1}
                   </td>
-                  <td style={{ padding: "7px 10px" }}>{item.desc}</td>
+                  <td style={{ padding: "7px 10px" }}>
+                    <ItemText desc={item.desc} secondary={item.secondaryDesc} />
+                  </td>
                   <td
                     style={{
                       padding: "7px 10px",

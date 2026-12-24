@@ -148,9 +148,11 @@ export function MultiSelectPopover({
                     className="shrink-0"
                   />
                   <span className="flex-1 min-w-0">
-                    <span className="block truncate">{o.label}</span>
+                    <span className="block whitespace-pre-line break-words">
+                      {o.label}
+                    </span>
                     {o.secondary && (
-                      <span className="block truncate text-[10px] text-muted-foreground">
+                      <span className="block whitespace-pre-line text-[10px] text-muted-foreground">
                         {o.secondary}
                       </span>
                     )}

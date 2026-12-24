@@ -44,6 +44,7 @@ import { todayIST } from "@/lib/businessDate";
 import { isCustomerProfileComplete } from "@/lib/customersApi";
 import { printDocument } from "@/lib/documentUtils";
 import { cn } from "@/lib/utils";
+import { categoryLabel } from "@/lib/workSpecs";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -71,12 +72,8 @@ import { PoTrackingCard } from "../components/PoTrackingCard";
 import { ProductionStageInspectionControl } from "../components/ProductionStageInspectionControl";
 import { ProjectDocumentsTab } from "../components/ProjectDocumentsTab";
 import { ProjectItemsTab } from "../components/ProjectItemsTab";
-import {
-  SubprojectsCard,
-  WorkSpecsCard,
-} from "../components/ProjectStructureCards";
+import { SubprojectsCard } from "../components/ProjectStructureCards";
 import { ProjectTimelineCard } from "../components/ProjectTimelineCard";
-import { RecordNotesButton, RecordNotesPanel } from "../components/RecordNotes";
 import { StatusBadge } from "../components/StatusBadge";
 import { VendorSelect } from "../components/VendorSelect";
 import { WorkDrawingPreviewDialog } from "../components/WorkDrawingPreviewDialog";
@@ -2613,9 +2610,16 @@ export function ProjectDetail({
             )}
           </div>
           <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-            <h1 className="text-xl font-bold">
-              {getCustomerVisibleName(project)}
-            </h1>
+            <div className="min-w-0">
+              <h1 className="text-xl font-bold whitespace-pre-line">
+                {getCustomerVisibleName(project)}
+              </h1>
+              {categoryLabel(project) && (
+                <p className="text-xs text-muted-foreground whitespace-pre-line">
+                  {categoryLabel(project)}
+                </p>
+              )}
+            </div>
             {project.internalOrderCode && (
               <span className="text-xs font-mono text-info bg-info/10 border border-info/30 px-2 py-0.5 rounded-full shrink-0">
                 {project.internalOrderCode}
@@ -2847,18 +2851,7 @@ export function ProjectDetail({
             <section id="section-overview" className="mt-4 scroll-mt-24">
               <div className="mb-4 grid gap-4 lg:grid-cols-2">
                 <SubprojectsCard project={project} onOpen={onViewProject} />
-                <WorkSpecsCard project={project} />
                 <PoTrackingCard subjectType="project" subjectId={project.id} />
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="text-base">
-                      Additional information
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <RecordNotesPanel type="project" id={project.id} />
-                  </CardContent>
-                </Card>
               </div>
               <Card>
                 <CardHeader>
@@ -2885,7 +2878,9 @@ export function ProjectDetail({
                     <p className="text-xs text-muted-foreground uppercase tracking-wide">
                       Project Name
                     </p>
-                    <p className="font-medium mt-0.5">{project.projectName}</p>
+                    <p className="font-medium mt-0.5 whitespace-pre-line">
+                      {project.projectName}
+                    </p>
                   </div>
                   <div>
                     <p className="text-xs text-muted-foreground uppercase tracking-wide">
@@ -7866,11 +7861,6 @@ export function ProjectDetail({
                                     <p className="font-mono font-medium">
                                       {po.poNumber}
                                     </p>
-                                    <RecordNotesButton
-                                      type="customer_po"
-                                      id={po.id}
-                                      projectIds={[project.id]}
-                                    />
                                     <p className="text-muted-foreground">
                                       {po.status}
                                       {po.poDate ? ` · ${po.poDate}` : ""}

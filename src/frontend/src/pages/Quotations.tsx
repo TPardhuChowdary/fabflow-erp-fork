@@ -58,6 +58,8 @@ import { useAuth } from "../AuthContext";
 import { ConfirmDeleteDialog } from "../components/ConfirmDeleteDialog";
 import { QuotationToDcDialog } from "../components/ConversionDialogs";
 import { CustomerSelect } from "../components/CustomerSelect";
+import { ItemText } from "../components/ItemText";
+import { LineDescription } from "../components/LineDescription";
 import { ProjectMultiSelect } from "../components/ProjectMultiSelect";
 import { QuotationPrintView } from "../components/QuotationPrintView";
 import type { RelatedDocumentGroup } from "../components/RelatedDocuments";
@@ -80,10 +82,10 @@ import {
   effectiveQuotationTerms,
   highlightedNotes,
 } from "../lib/termsConditions";
+import { categoryLabel } from "../lib/workSpecs";
 
 import { todayIST } from "@/lib/businessDate";
 import { PoTrackingButton } from "../components/PoTrackingCard";
-import { RecordNotesButton } from "../components/RecordNotes";
 import {
   createMasterPORemote,
   createProjectPurchaseOrderRemote,
@@ -1521,7 +1523,10 @@ export function Quotations({
           }
         }}
       >
-        <DialogContent className="max-w-3xl" data-ocid="quotations.dialog">
+        <DialogContent
+          className="sm:max-w-4xl max-h-[90vh] overflow-y-auto"
+          data-ocid="quotations.dialog"
+        >
           <DialogHeader>
             <DialogTitle>
               {revisionMode
@@ -1664,6 +1669,7 @@ export function Quotations({
                           const newLines: LineItem[] = toAdd.map((proj) => ({
                             ...newItem(resolveHsn(proj, settings)),
                             desc: getCustomerVisibleName(proj),
+                            secondaryDesc: categoryLabel(proj) || undefined,
                             projectId: proj.id,
                           }));
                           setForm((p) => ({
@@ -1698,7 +1704,10 @@ export function Quotations({
                   {/* Header row — only visible on sm+ screens */}
                   <div
                     className="hidden sm:grid sm:gap-1 sm:text-[10px] sm:font-semibold sm:text-muted-foreground sm:px-2 sm:pb-1"
-                    style={{ gridTemplateColumns: "2fr 1fr 1fr 1fr auto" }}
+                    style={{
+                      gridTemplateColumns:
+                        "minmax(0, 3fr) repeat(3, minmax(4.5rem, 1fr)) 6rem",
+                    }}
                   >
                     <span>Description</span>
                     <span>HSN</span>
@@ -1726,41 +1735,30 @@ export function Quotations({
                             return (
                               <Badge
                                 variant="secondary"
-                                className="mb-1 block w-fit truncate text-[10px] font-normal"
+                                className="mb-1 block w-fit max-w-full truncate text-[10px] font-normal"
                                 data-ocid={`quotations.form.item.${idx + 1}.project_chip`}
                               >
                                 {getCustomerVisibleName(linkedProject)}
                               </Badge>
                             );
                           })()}
-                        {!isLocked ? (
-                          <SearchableSelect
-                            value={li.desc}
-                            onChange={(val) => updateItem(idx, "desc", val)}
-                            options={projectNames.map((name) => ({
-                              value: name,
-                              label: name,
-                            }))}
-                            creatable
-                            createLabel={(text) => `Use "${text}"`}
-                            placeholder="Description"
-                            searchPlaceholder="Search project names or type…"
-                            emptyText="No matching project names — type to use free text."
-                            className="h-7 text-xs w-full"
-                            data-ocid={`quotations.form.item.${idx + 1}.description.select`}
-                          />
-                        ) : (
-                          <Input
-                            className="h-7 text-xs"
-                            value={li.desc}
-                            onChange={(e) =>
-                              !isLocked &&
-                              updateItem(idx, "desc", e.target.value)
-                            }
-                            placeholder="Description"
-                            readOnly={isLocked}
-                          />
-                        )}
+                        <LineDescription
+                          desc={li.desc}
+                          secondary={li.secondaryDesc}
+                          projectText={(() => {
+                            const p = (projects || []).find(
+                              (x) => x.id === li.projectId,
+                            );
+                            return p ? categoryLabel(p) : "";
+                          })()}
+                          names={projectNames}
+                          readOnly={isLocked}
+                          onDesc={(v) => updateItem(idx, "desc", v)}
+                          onSecondary={(v) =>
+                            updateItem(idx, "secondaryDesc", v)
+                          }
+                          idPrefix={`quotations.form.item.${idx + 1}`}
+                        />
                       </div>
                       {/* HSN */}
                       <div>
@@ -1959,7 +1957,7 @@ export function Quotations({
         onOpenChange={(o) => !o && setSelectedQuotation(null)}
       >
         <DialogContent
-          className="max-w-2xl"
+          className="sm:max-w-2xl max-h-[90vh] overflow-y-auto"
           data-ocid="quotations.detail.dialog"
         >
           <DialogHeader>
@@ -1997,16 +1995,6 @@ export function Quotations({
             </div>
             {selectedQuotation && (
               <div className="flex flex-wrap gap-2">
-                <RecordNotesButton
-                  type="quotation"
-                  id={selectedQuotation.id}
-                  projectIds={[
-                    selectedQuotation.projectId,
-                    ...(selectedQuotation.lineItems ?? []).map(
-                      (l) => l.projectId,
-                    ),
-                  ]}
-                />
                 <PoTrackingButton
                   subjectType="quotation"
                   subjectId={selectedQuotation.id}
@@ -2275,7 +2263,10 @@ export function Quotations({
                             // biome-ignore lint/suspicious/noArrayIndexKey: read-only view
                             <TableRow key={idx}>
                               <TableCell className="text-sm">
-                                {li.desc}
+                                <ItemText
+                                  desc={li.desc}
+                                  secondary={li.secondaryDesc}
+                                />
                               </TableCell>
                               <TableCell className="text-xs text-muted-foreground">
                                 {li.hsn || "\u2014"}

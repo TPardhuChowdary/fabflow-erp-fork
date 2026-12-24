@@ -71,7 +71,6 @@ import { JobCardEmployeeAssignments } from "../components/JobCardEmployeeAssignm
 import { JobCardSelect } from "../components/JobCardSelect";
 import { JobCardTimerPanel } from "../components/JobCardTimerPanel";
 import { ProjectSelect } from "../components/ProjectSelect";
-import { RecordNotesButton } from "../components/RecordNotes";
 import {
   formatJobCardTimestamp,
   useJobCardTimer,
@@ -3038,11 +3037,6 @@ export function JobCards({
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <DialogTitle>{viewCard.jobNo}</DialogTitle>
-                    <RecordNotesButton
-                      type="job_card"
-                      id={viewCard.id}
-                      projectIds={[viewCard.projectId]}
-                    />
                     {needsSignOffFulfillment(viewCard) && (
                       <span
                         className="text-[10px] font-normal text-warning whitespace-nowrap"

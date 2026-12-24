@@ -57,6 +57,9 @@ export interface LineItem {
    * to the project it came from), rather than typed manually. Optional -
    * manual line items (via "+ Add Row") never have this. */
   projectId?: string;
+  /** Muted work-category text under the description; a copy taken when the
+   * project was added, editable per document. */
+  secondaryDesc?: string;
 }
 
 export interface QuotationHistoryEntry {
@@ -506,6 +509,7 @@ export interface DCItem {
 export interface DCProjectEntry {
   projectId: string;
   dispatchQty: number;
+  secondaryDesc?: string;
 }
 
 /** How the goods leave the premises. Drives which of the dispatch fields
@@ -565,6 +569,7 @@ export interface InvLineItem {
   /** Real FK to the Customer PO line (master_po_items) this invoice line
    * bills against; the database enforces the ordered-quantity limit on it. */
   masterPoItemId?: string;
+  secondaryDesc?: string;
 }
 
 /** Customer PO line. Ordered quantity is never changed by invoicing. */
@@ -2772,29 +2777,8 @@ export interface ScrapRecord {
 export interface WorkSpec {
   category: string;
   specs: { label: string; value: string }[];
-  /** Offered to customer documents only when true. */
+  /** Legacy: false marks a detail saved as internal. New rows omit it. */
   customerVisible?: boolean;
-}
-
-export type NoteRecordType =
-  | "project"
-  | "quotation"
-  | "invoice"
-  | "customer_po"
-  | "company_po"
-  | "delivery_challan"
-  | "job_card"
-  | "payment";
-
-export interface RecordNote {
-  id: string;
-  recordType: NoteRecordType;
-  recordId: string;
-  title: string;
-  body: string;
-  /** false = internal: must never reach a customer document. */
-  customerVisible: boolean;
-  position: number;
 }
 
 export type PoStatus =

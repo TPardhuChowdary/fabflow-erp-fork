@@ -1,6 +1,4 @@
 import { Badge } from "@/components/ui/badge";
-import { companyPOShareDoc } from "@/lib/share/builders";
-import { openShare } from "@/lib/share/shareStore";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -28,12 +26,14 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
-import { GST_HALF_RATE, IGST_RATE, computeGstIgstTax } from "@/lib/taxCalc";
 import {
   allocateDocumentNumber,
   renameDocumentNumber,
   validateManualNumberEdit,
 } from "@/lib/documentNumbering";
+import { companyPOShareDoc } from "@/lib/share/builders";
+import { openShare } from "@/lib/share/shareStore";
+import { GST_HALF_RATE, IGST_RATE, computeGstIgstTax } from "@/lib/taxCalc";
 import {
   downloadAttachment,
   generateDocumentFilename,
@@ -73,6 +73,7 @@ import {
   printDocument,
   handleDownload as triggerDownload,
 } from "../lib/documentUtils";
+import { autoGrow } from "../lib/utils";
 
 import {
   canCreate,
@@ -230,7 +231,12 @@ function CompanyPOsInner() {
       );
     });
     try {
-      triggerDownload(docId, generateDocumentFilename(po.cpoNumber, po.id, { label: "Purchase-Order" }));
+      triggerDownload(
+        docId,
+        generateDocumentFilename(po.cpoNumber, po.id, {
+          label: "Purchase-Order",
+        }),
+      );
     } catch (e) {
       console.error("DOWNLOAD FAILED", e);
     } finally {
@@ -240,7 +246,9 @@ function CompanyPOsInner() {
   }
 
   function handleShare(po: CompanyPO) {
-    openShare(companyPOShareDoc(po, settings as unknown as Record<string, string>));
+    openShare(
+      companyPOShareDoc(po, settings as unknown as Record<string, string>),
+    );
   }
 
   async function handlePrint(po: CompanyPO) {
@@ -296,8 +304,15 @@ function CompanyPOsInner() {
     (s, i) => s + i.quantity * (Number(i.rate) || 0),
     0,
   );
-  const { cgstRate, sgstRate, igstRate, cgstAmt, sgstAmt, igstAmt, total: grandTotal } =
-    computeGstIgstTax(form.applyGST, form.applyIGST, subtotal);
+  const {
+    cgstRate,
+    sgstRate,
+    igstRate,
+    cgstAmt,
+    sgstAmt,
+    igstAmt,
+    total: grandTotal,
+  } = computeGstIgstTax(form.applyGST, form.applyIGST, subtotal);
 
   const openNew = () => {
     setEditing(null);
@@ -461,7 +476,8 @@ function CompanyPOsInner() {
           cgstAmt: computedTax.cgstAmt,
           sgstAmt: computedTax.sgstAmt,
           igstAmt: computedTax.igstAmt,
-          gstAmount: computedTax.cgstAmt + computedTax.sgstAmt + computedTax.igstAmt,
+          gstAmount:
+            computedTax.cgstAmt + computedTax.sgstAmt + computedTax.igstAmt,
           grandTotal: computedTax.total,
           file: formFile,
         });
@@ -500,7 +516,10 @@ function CompanyPOsInner() {
                 "PO saved, but the number could not be changed.",
             );
           } else {
-            updateCompanyPO({ ...result.data, cpoNumber: editCpoNumber.trim() });
+            updateCompanyPO({
+              ...result.data,
+              cpoNumber: editCpoNumber.trim(),
+            });
           }
         }
       } else {
@@ -528,7 +547,8 @@ function CompanyPOsInner() {
           cgstAmt: computedTax.cgstAmt,
           sgstAmt: computedTax.sgstAmt,
           igstAmt: computedTax.igstAmt,
-          gstAmount: computedTax.cgstAmt + computedTax.sgstAmt + computedTax.igstAmt,
+          gstAmount:
+            computedTax.cgstAmt + computedTax.sgstAmt + computedTax.igstAmt,
           grandTotal: computedTax.total,
           file: formFile,
         });
@@ -1027,7 +1047,10 @@ function CompanyPOsInner() {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="our_company">
-                        Our Company{settings.companyName ? ` — ${settings.companyName}` : ""}
+                        Our Company
+                        {settings.companyName
+                          ? ` — ${settings.companyName}`
+                          : ""}
                       </SelectItem>
                     </SelectContent>
                   </Select>
@@ -1089,7 +1112,9 @@ function CompanyPOsInner() {
                         {formItems.map((item) => (
                           <TableRow key={item.id}>
                             <TableCell className="p-1">
-                              <Input
+                              <Textarea
+                                ref={(el) => autoGrow(el)}
+                                rows={item.description.split("\n").length}
                                 value={item.description}
                                 onChange={(e) =>
                                   updateItem(
@@ -1099,7 +1124,7 @@ function CompanyPOsInner() {
                                   )
                                 }
                                 placeholder="Description"
-                                className="h-8"
+                                className="min-h-8 py-1.5"
                               />
                             </TableCell>
                             <TableCell className="p-1">

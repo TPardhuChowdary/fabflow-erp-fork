@@ -99,6 +99,7 @@ function toProjectFields(v: ProjectWritable) {
     lifecycle_stage: v.lifecycleStage || null,
     material_ownership: v.materialOwnership || "company",
     work_category: v.workCategory?.trim() || null,
+    ...(v.workSpecs ? { work_specs: v.workSpecs } : {}),
     default_hsn: v.defaultHsn?.trim() || null,
     ordered_quantity: v.orderedQuantity ?? null,
     planned_quantity: v.plannedQuantity ?? null,

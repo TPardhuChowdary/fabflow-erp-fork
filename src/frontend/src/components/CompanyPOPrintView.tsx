@@ -11,8 +11,6 @@ import type React from "react";
 import { amountInWords } from "../lib/amountInWords";
 import { useStore } from "../store";
 import type { CompanyPO } from "../types";
-import { CustomerNotes } from "./CustomerNotes";
-import { RecordNotesButton } from "./RecordNotes";
 
 interface Props {
   po: CompanyPO | null;
@@ -44,9 +42,6 @@ export function CompanyPOPrintView({ po, open, onClose }: Props) {
         <DialogHeader className="no-print">
           <DialogTitle>Purchase Order Preview</DialogTitle>
         </DialogHeader>
-        <div className="no-print flex justify-end">
-          <RecordNotesButton type="company_po" id={po.id} />
-        </div>
 
         {/* Action buttons — hidden during PDF capture */}
         <div
@@ -356,7 +351,9 @@ export function CompanyPOPrintView({ po, open, onClose }: Props) {
                   <td style={{ padding: "7px 10px", color: "#888" }}>
                     {i + 1}
                   </td>
-                  <td style={{ padding: "7px 10px" }}>{item.description}</td>
+                  <td style={{ padding: "7px 10px", whiteSpace: "pre-line" }}>
+                    {item.description}
+                  </td>
                   <td style={{ padding: "7px 10px", textAlign: "right" }}>
                     {item.quantity}
                   </td>
@@ -500,8 +497,6 @@ export function CompanyPOPrintView({ po, open, onClose }: Props) {
               {amountInWords(po.grandTotal ?? 0)}
             </span>
           </div>
-
-          <CustomerNotes type="company_po" id={po.id} />
           {/* ===== TERMS & CONDITIONS ===== */}
           <div
             style={{

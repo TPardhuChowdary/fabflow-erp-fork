@@ -1,12 +1,10 @@
-// Subprojects (with a consolidated money view) and work categories.
+// Subprojects, with a consolidated money view.
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { SearchableSelect } from "@/components/ui/searchable-select";
-import { Switch } from "@/components/ui/switch";
-import { Textarea } from "@/components/ui/textarea";
-import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useState } from "react";
 import { useAuth } from "../AuthContext";
 import { allocateDocumentNumber } from "../lib/documentNumbering";
@@ -16,7 +14,7 @@ import {
   renderToHtml,
 } from "../lib/documentPdf";
 import { canViewFinancials } from "../lib/programmeAccess";
-import { saveProjectWorkSpecs, setMainProject } from "../lib/programmeApi";
+import { setMainProject } from "../lib/programmeApi";
 import {
   canBeSubprojectOf,
   descendantIds,
@@ -24,15 +22,9 @@ import {
   subprojectsOf,
 } from "../lib/projectHierarchy";
 import { createProjectRemote } from "../lib/projectsApi";
-import { workCategoryOptions } from "../lib/workCategories";
-import {
-  cleanWorkSpecs,
-  effectiveWorkSpecs,
-  specLines,
-} from "../lib/workSpecs";
 import { hasPermission } from "../permissions";
 import { useStore } from "../store";
-import type { Project, WorkSpec } from "../types";
+import type { Project } from "../types";
 import { Field, run } from "./RecordNotes";
 
 const inr = (n: number) => `₹${n.toLocaleString("en-IN")}`;
@@ -326,213 +318,6 @@ export function SubprojectsCard({
               Create
             </Button>
           </div>
-        )}
-      </CardContent>
-    </Card>
-  );
-}
-
-export function WorkSpecsCard({ project }: { project: Project }) {
-  const { currentUser } = useAuth();
-  const updateProject = useStore((s) => s.updateProject);
-  const configured = useStore((s) => s.settings?.workCategories);
-  const [draft, setDraft] = useState<WorkSpec[]>();
-  const canEdit = hasPermission(currentUser, "projects.edit");
-  const list = draft ?? effectiveWorkSpecs(project);
-  const patch = (i: number, w: Partial<WorkSpec>) =>
-    setDraft(list.map((x, j) => (j === i ? { ...x, ...w } : x)));
-  const move = (i: number, by: number) => {
-    const next = [...list];
-    const [x] = next.splice(i, 1);
-    next.splice(i + by, 0, x);
-    setDraft(next);
-  };
-
-  return (
-    <Card data-ocid="work_specs.card">
-      <CardHeader>
-        <CardTitle className="text-base flex items-center justify-between">
-          Work categories and specifications
-          {canEdit && !draft && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => setDraft(effectiveWorkSpecs(project))}
-              data-ocid="work_specs.edit"
-            >
-              Edit
-            </Button>
-          )}
-        </CardTitle>
-      </CardHeader>
-      <CardContent className="space-y-3 text-sm">
-        {list.length === 0 && (
-          <p className="text-muted-foreground">None recorded.</p>
-        )}
-        {!draft &&
-          list.map((w) => (
-            <div key={w.category}>
-              <p className="font-medium">
-                {w.category}{" "}
-                {w.customerVisible && (
-                  <Badge variant="secondary">can appear on documents</Badge>
-                )}
-              </p>
-              {w.specs.length > 0 && (
-                <p className="whitespace-pre-line text-muted-foreground">
-                  {specLines(w)}
-                </p>
-              )}
-            </div>
-          ))}
-        {draft?.map((w, i) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: rows have no identity until saved
-          <div key={i} className="rounded-md border p-3 space-y-2">
-            <div className="flex gap-1">
-              <Input
-                list="work-category-options"
-                placeholder="Category (any name)"
-                value={w.category}
-                onChange={(e) => patch(i, { category: e.target.value })}
-                data-ocid="work_specs.category"
-              />
-              <Button
-                size="icon"
-                variant="ghost"
-                aria-label="Move category up"
-                disabled={i === 0}
-                onClick={() => move(i, -1)}
-              >
-                <ArrowUp className="h-4 w-4" />
-              </Button>
-              <Button
-                size="icon"
-                variant="ghost"
-                aria-label="Move category down"
-                disabled={i === draft.length - 1}
-                onClick={() => move(i, 1)}
-              >
-                <ArrowDown className="h-4 w-4" />
-              </Button>
-              <Button
-                size="icon"
-                variant="ghost"
-                aria-label="Remove category"
-                onClick={() => setDraft(draft.filter((_, j) => j !== i))}
-              >
-                <Trash2 className="h-4 w-4" />
-              </Button>
-            </div>
-            {w.specs.map((s, k) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: rows have no identity until saved
-              <div key={k} className="flex gap-1">
-                <Input
-                  className="w-2/5"
-                  placeholder="Name, e.g. Shade"
-                  value={s.label}
-                  onChange={(e) =>
-                    patch(i, {
-                      specs: w.specs.map((x, j) =>
-                        j === k ? { ...x, label: e.target.value } : x,
-                      ),
-                    })
-                  }
-                />
-                <Textarea
-                  rows={1}
-                  className="min-h-9"
-                  placeholder="Value, e.g. RAL 7035"
-                  value={s.value}
-                  onChange={(e) =>
-                    patch(i, {
-                      specs: w.specs.map((x, j) =>
-                        j === k ? { ...x, value: e.target.value } : x,
-                      ),
-                    })
-                  }
-                />
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  aria-label="Remove specification"
-                  onClick={() =>
-                    patch(i, { specs: w.specs.filter((_, j) => j !== k) })
-                  }
-                >
-                  <Trash2 className="h-4 w-4" />
-                </Button>
-              </div>
-            ))}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() =>
-                  patch(i, { specs: [...w.specs, { label: "", value: "" }] })
-                }
-              >
-                <Plus className="h-4 w-4 mr-1" />
-                Specification
-              </Button>
-              <Field className="flex items-center gap-2">
-                <Switch
-                  checked={!!w.customerVisible}
-                  onCheckedChange={(v) => patch(i, { customerVisible: v })}
-                />
-                May appear on customer documents
-              </Field>
-            </div>
-          </div>
-        ))}
-        {draft && (
-          <>
-            <datalist id="work-category-options">
-              {workCategoryOptions(configured).map((c) => (
-                <option key={c} value={c} />
-              ))}
-            </datalist>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() =>
-                  setDraft([
-                    ...draft,
-                    { category: "", specs: [], customerVisible: false },
-                  ])
-                }
-                data-ocid="work_specs.add"
-              >
-                <Plus className="h-4 w-4 mr-1" />
-                Category
-              </Button>
-              <Button
-                size="sm"
-                data-ocid="work_specs.save"
-                onClick={() =>
-                  run(async () => {
-                    const specs = cleanWorkSpecs(draft);
-                    await saveProjectWorkSpecs(project.id, specs);
-                    updateProject({
-                      ...project,
-                      workSpecs: specs,
-                      workCategory: specs[0]?.category,
-                    });
-                    setDraft(undefined);
-                  }, "Saved")
-                }
-              >
-                Save
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => setDraft(undefined)}
-              >
-                Cancel
-              </Button>
-            </div>
-          </>
         )}
       </CardContent>
     </Card>

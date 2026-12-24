@@ -27,9 +27,8 @@ const DEFAULT_REASONING_EFFORT = "medium";
 const MAX_REQUEST_BYTES = 500_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 
-// TEMPORARY DIAGNOSTIC (Phase 8 Scenario 9 investigation) — maps an HTTP
-// status to a coarse, sanitized category for the failure log line below;
-// never touches the response body. Remove alongside the diagnostic logging.
+// DIAGNOSTIC — maps an HTTP status to a coarse, sanitized category for the
+// failure log line below; never touches the response body.
 function categorizeHttpStatus(status: number): string {
   if (status === 401 || status === 403) return "auth_error";
   if (status === 429) return "rate_limited";
@@ -205,23 +204,32 @@ export class OpenAIProvider implements ChatProvider {
   ) {}
 
   async complete(req: ChatRequest): Promise<ChatResponse> {
-    // TEMPORARY DIAGNOSTIC (Phase 8 Scenario 9 investigation) — logs
-    // exactly one line, ONLY on failure, containing nothing but: a
-    // correlation id, a sanitized category, HTTP status/statusText (when
-    // one was actually received), the already-non-secret model name, and
-    // elapsed duration. Never the API key, never any header, never the
-    // request/response body, never req.system/req.messages (which is
-    // where email content/ERP data would live). This is additive only —
-    // every existing thrown Error's message/control-flow is byte-for-byte
-    // unchanged; this only adds a console.error immediately before each
-    // existing throw. Remove once Scenario 9 is diagnosed.
+    // DIAGNOSTIC — logs exactly one line, ONLY on failure. It carries a
+    // correlation id (also returned to the browser, so an on-screen error
+    // can be matched to this line), a sanitized category, the HTTP status,
+    // the upstream's own request id / CDN ray id (what the vendor's support
+    // needs to find the request), the response content type, whether the
+    // body parsed as JSON, the upstream error's type/code/param (short
+    // enumeration-like values, sanitized) and the LENGTH — never the text —
+    // of its message, plus request sizes and the model name. Never the API
+    // key, never a header value other than the three above, never the
+    // request/response body, never req.system/req.messages (where email
+    // content and ERP data live). Existing thrown messages and control flow
+    // are unchanged; the only addition to a thrown Error is a correlationId.
     const correlationId = crypto.randomUUID();
     const startedAt = Date.now();
-    const logOpenAiFailure = (category: string, status?: number, statusText?: string) => {
+    const withRef = (e: Error) => Object.assign(e, { correlationId });
+    const tidy = (v: unknown) => (typeof v === "string" && v ? v.slice(0, 64).replace(/[^\w.\-/[\]]/g, "_") : "n/a");
+    const logOpenAiFailure = (category: string, res?: Response, parsed?: unknown) => {
+      const e = (parsed as { error?: { type?: unknown; code?: unknown; param?: unknown; message?: unknown } } | null)?.error;
       console.error(
         `[openai-provider-diagnostic] correlationId=${correlationId} category=${category} ` +
-          `status=${status ?? "n/a"} statusText=${statusText ?? "n/a"} model=${this.model} ` +
-          `durationMs=${Date.now() - startedAt}`,
+          `status=${res?.status ?? "n/a"} statusText=${tidy(res?.statusText)} model=${this.model} ` +
+          `durationMs=${Date.now() - startedAt} reqBytes=${reqBytes} messages=${req.messages.length} tools=${req.tools.length} ` +
+          `requestId=${tidy(res?.headers.get("x-request-id"))} cfRay=${tidy(res?.headers.get("cf-ray"))} ` +
+          `contentType=${tidy(res?.headers.get("content-type"))} bodyParsed=${parsed != null} ` +
+          `errType=${tidy(e?.type)} errCode=${tidy(e?.code)} errParam=${tidy(e?.param)} ` +
+          `errMsgLen=${typeof e?.message === "string" ? e.message.length : "n/a"}`,
       );
     };
 
@@ -245,9 +253,10 @@ export class OpenAIProvider implements ChatProvider {
       // this ERP conversation server-side between calls.
       store: false,
     });
+    const reqBytes = new TextEncoder().encode(body).length;
     if (body.length > MAX_REQUEST_BYTES) {
       logOpenAiFailure("request_too_large");
-      throw new Error("Conversation has grown too large for one request — this usually means a tool-call loop went wrong.");
+      throw withRef(new Error("Conversation has grown too large for one request — this usually means a tool-call loop went wrong."));
     }
 
     const controller = new AbortController();
@@ -266,22 +275,22 @@ export class OpenAIProvider implements ChatProvider {
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") {
         logOpenAiFailure("timeout");
-        throw new Error("The LLM API did not respond in time.");
+        throw withRef(new Error("The LLM API did not respond in time."));
       }
       logOpenAiFailure("network_error");
-      throw new Error(`Could not reach the LLM API: ${err instanceof Error ? err.message : "unknown error"}`);
+      throw withRef(new Error(`Could not reach the LLM API: ${err instanceof Error ? err.message : "unknown error"}`));
     } finally {
       clearTimeout(timeout);
     }
 
     const parsed = await res.json().catch(() => null);
     if (!res.ok || !parsed) {
-      logOpenAiFailure(categorizeHttpStatus(res.status), res.status, res.statusText);
-      throw new Error(`LLM API error: ${parsed?.error?.message ?? res.statusText}`);
+      logOpenAiFailure(categorizeHttpStatus(res.status), res, parsed);
+      throw withRef(new Error(`LLM API error: ${parsed?.error?.message ?? res.statusText}`));
     }
     if (parsed.status === "failed") {
-      logOpenAiFailure("provider_reported_failure", res.status, res.statusText);
-      throw new Error(`LLM API error: ${parsed?.error?.message ?? "request failed"}`);
+      logOpenAiFailure("provider_reported_failure", res, parsed);
+      throw withRef(new Error(`LLM API error: ${parsed?.error?.message ?? "request failed"}`));
     }
 
     return {

@@ -141,6 +141,12 @@ Deno.serve(async (req: Request) => {
     const result = await provider.complete({ system: body.system, messages: body.messages, tools: body.tools });
     return jsonResponse(result, 200);
   } catch (err) {
-    return jsonResponse({ error: err instanceof Error ? err.message : "The LLM request failed." }, 502);
+    // correlationId (set by the provider) lets the browser quote a reference
+    // that matches one line in this function's logs; absent for any other error.
+    const correlationId = (err as { correlationId?: string } | null)?.correlationId;
+    return jsonResponse(
+      { error: err instanceof Error ? err.message : "The LLM request failed.", ...(correlationId ? { correlationId } : {}) },
+      502,
+    );
   }
 });

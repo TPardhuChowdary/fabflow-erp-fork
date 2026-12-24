@@ -24,7 +24,6 @@
 // TYPE is still imported statically — `import type` is fully erased at
 // compile time, zero runtime cost, so this changes nothing about typing.
 import type { ImapFlow } from "npm:imapflow@1";
-import type { ParsedMail } from "npm:mailparser@3";
 import type {
   EmailAdapterMessage,
   EmailProviderAdapter,
@@ -190,6 +189,9 @@ async function openImapClient(creds: ImapSmtpCredentials): Promise<ImapFlow> {
     // concern) — always on now, since IDLE is never wanted here
     // regardless of encryption mode.
     disableAutoIdle: true,
+    // Inflating a compressed stream costs CPU the worker does not have, and
+    // "unexpected end of file" on one mailbox is zlib's own error text.
+    disableCompression: true,
     // Phase 9G diagnostic fix (see the investigation report): the natural
     // pg_cron/pg_net invocation path has been VERIFIED to crash the whole
     // isolate specifically inside ImapFlow's own client.connect() call —
@@ -212,25 +214,65 @@ async function openImapClient(creds: ImapSmtpCredentials): Promise<ImapFlow> {
   });
 }
 
-// Phase 1 IMAP sync hardening (see the deployment report): a message's
-// declared bodyStructure size — the sum of every leaf part's own `size`
-// field — is available WITHOUT downloading anything. Used as the gate
-// between pass 1 (always safe, metadata-only) and pass 2 (source fetch,
-// skipped for anything over MAX_BODY_SOURCE_BYTES).
-function estimateBodyStructureBytes(part: {
+// Sync downloads ONLY the text parts of a message, never its raw source:
+// pulling and MIME-parsing whole messages (attachments included) is what got
+// the worker killed for exceeding its resource limits. Attachments are only
+// listed here (from bodyStructure) and fetched later, one at a time, on demand.
+const MAX_TEXT_PART_BYTES = 512 * 1024; // per text/plain or text/html part;
+// the full message always stays on the mail server.
+
+interface BodyNode {
+  part?: string;
+  type?: string; // ImapFlow gives the full "type/subtype"
+  disposition?: string;
+  dispositionParameters?: Record<string, string>;
+  parameters?: Record<string, string>;
   size?: number;
-  childNodes?: unknown[];
-} | undefined): number {
-  if (!part) return 0;
-  let total = typeof part.size === "number" ? part.size : 0;
-  for (const child of (part.childNodes as typeof part[]) ?? []) {
-    total += estimateBodyStructureBytes(child);
-  }
-  return total;
+  childNodes?: BodyNode[];
 }
 
-const MAX_BODY_SOURCE_BYTES = 5 * 1024 * 1024; // 5MB — see the two-pass
-// comment below for why this exists.
+function filenameOf(node: BodyNode): string | undefined {
+  return node.dispositionParameters?.filename ?? node.parameters?.name;
+}
+
+/** Part numbers of the first plain and first HTML body, skipping attachments. */
+export function findTextParts(
+  node: BodyNode | undefined,
+  found: { plain?: string; html?: string } = {},
+): { plain?: string; html?: string } {
+  if (!node || node.disposition === "attachment" || filenameOf(node)) return found;
+  // A single-part message has no part number; IMAP calls its body "1".
+  if (node.type === "text/plain") found.plain ??= node.part ?? "1";
+  if (node.type === "text/html") found.html ??= node.part ?? "1";
+  for (const child of node.childNodes ?? []) findTextParts(child, found);
+  return found;
+}
+
+function htmlToText(html: string): string {
+  const entities: Record<string, string> = { nbsp: " ", amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" };
+  return html
+    .replace(/<(style|script|head)[\s\S]*?<\/\1>/gi, "")
+    .replace(/<br\s*\/?>|<\/(p|div|tr|li|h[1-6])>/gi, "\n")
+    .replace(/<[^>]*>/g, "")
+    .replace(/&(nbsp|amp|lt|gt|quot|#39);/g, (_, e) => entities[e])
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n\s*\n\s*\n+/g, "\n\n")
+    .trim();
+}
+
+async function downloadText(client: ImapFlow, uid: number, part: string): Promise<string> {
+  // ImapFlow undoes the transfer encoding and converts the charset to UTF-8.
+  const { content } = await client.download(String(uid), part, {
+    uid: true,
+    maxBytes: MAX_TEXT_PART_BYTES,
+  });
+  const decoder = new TextDecoder();
+  let text = "";
+  if (content) {
+    for await (const chunk of content) text += decoder.decode(chunk as Uint8Array, { stream: true });
+  }
+  return text + decoder.decode();
+}
 
 interface MessageMetadata {
   uid: number;
@@ -244,70 +286,33 @@ interface MessageMetadata {
   } | undefined;
   flags: Set<string> | undefined;
   attachments: EmailAdapterMessage["attachments"];
-  estimatedBytes: number;
+  textParts: { plain?: string; html?: string };
 }
 
-// ImapFlow's bodyStructure walk for attachment parts — only parts with a
-// real filename (disposition/name) are treated as attachments; inline
-// text/html parts are the message body, handled separately via pass 2's
-// source fetch below.
+// Parts with a real filename are attachments; unnamed text parts are the body.
 function walkAttachments(
-  part: {
-    dispositionParameters?: Record<string, string>;
-    parameters?: Record<string, string>;
-    type?: string;
-    subtype?: string;
-    size?: number;
-    part?: string;
-    childNodes?: unknown[];
-  },
+  part: BodyNode,
   attachments: EmailAdapterMessage["attachments"],
 ) {
-  const filename =
-    part.dispositionParameters?.filename ?? part.parameters?.name;
+  const filename = filenameOf(part);
   if (filename) {
     attachments.push({
-      id: part.part ?? filename,
+      id: part.part ?? "1",
       filename,
-      mimeType: part.type && part.subtype
-        ? `${part.type}/${part.subtype}`
-        : undefined,
+      mimeType: part.type,
       sizeBytes: part.size,
     });
   }
-  for (const child of (part.childNodes as typeof part[]) ?? []) {
-    walkAttachments(child, attachments);
-  }
+  for (const child of part.childNodes ?? []) walkAttachments(child, attachments);
 }
 
 // The actual listMessages implementation — factored out of the adapter
 // object so `listMessages()` itself can stay a thin `withHardTimeout(...)`
 // wrapper around it (see that method below).
 //
-// Two-pass fetch (Phase 1 IMAP sync hardening — see the deployment
-// report): a real large message pulled through the OLD single-fetch
-// `source: true` design crashed the whole Edge Function isolate (memory
-// pressure, no catchable error). The fix is to never fetch a message's
-// raw MIME source before knowing it's safe to:
-//   PASS 1 — one batched, cheap fetch: envelope + flags + uid +
-//     bodyStructure for every matched message. bodyStructure alone gives
-//     both the attachment list AND a real size estimate (sum of every
-//     leaf part's own size field) — zero bytes of actual content
-//     downloaded, so this pass is safe regardless of any message's real
-//     size.
-//   PASS 2 — sequential, one UID at a time, only for messages whose
-//     estimated size clears MAX_BODY_SOURCE_BYTES: a second, separate
-//     `client.fetch()` call for just that UID's `source`, parsed via
-//     mailparser. Kept as a fully separate loop from pass 1 (not
-//     interleaved with pass 1's own async iterator) — IMAP does not
-//     guarantee a connection can safely handle a second FETCH command
-//     issued while an earlier one's response stream is still being
-//     consumed.
-// A message over the cap, or whose pass-2 fetch itself fails, still gets
-// its metadata + attachments recorded — it just keeps bodyText/bodyHtml
-// empty, the same graceful-degradation shape already used for a
-// mailparser parse failure. This is what satisfies "one oversized message
-// must not prevent later messages from syncing."
+// Pass 1 lists metadata for the oldest `limit` new messages; pass 2 downloads
+// their text parts one message at a time (a second command cannot run while a
+// FETCH stream is still being read, hence two passes).
 export async function imapListMessages(
   client: ImapFlow,
   opts: ListMessagesOptions,
@@ -322,111 +327,45 @@ export async function imapListMessages(
     await client.connect();
     const lock = await client.getMailboxLock("INBOX");
     try {
-      // cursor (when present) is the last-seen UID — IMAP UIDs are
-      // strictly increasing per mailbox, so "UID > cursor" is a correct,
-      // cheap incremental-sync filter. Falls back to a SINCE-date scan
-      // for the very first sync (no cursor yet).
+      // cursor is the last processed UID (UIDs only ever increase); with no
+      // cursor yet, search by date. SEARCH first so only this batch's metadata
+      // is transferred, however large the backlog.
       const searchCriteria: Record<string, unknown> = opts.cursor
         ? { uid: `${Number(opts.cursor) + 1}:*` }
         : { since: opts.since ?? new Date(Date.now() - 30 * 24 * 60 * 60 * 1000) };
-      let highestUid = opts.cursor ? Number(opts.cursor) : 0;
-      let count = 0;
-      // Live-verified need (see the Phase 1B deployment report): a real
-      // mailbox's SINCE/UID search can match far more messages than
-      // MAX_MESSAGES_PER_SYNC expects, and fetching+MIME-parsing each one
-      // is genuinely slow. Without a wall-clock budget here, one sync
-      // call can run past the Edge Function platform's own execution
-      // limit and get killed mid-loop — no error, no partial write, the
-      // browser just sees an opaque network failure and email_sync_state
-      // is stuck at "syncing" forever. Breaking out early instead means:
-      // whatever was collected up to the deadline is still returned (and
-      // written by email-sync/index.ts) with a correctly-advanced cursor,
-      // so the next "Sync now" click picks up exactly where this one
-      // stopped — graceful partial progress, never a silent hang. (The
-      // outer withHardTimeout() below is still the real backstop, since
-      // this check only runs BETWEEN already-yielded messages.) Applied
-      // to BOTH passes below.
+      const found = (await client.search(searchCriteria, { uid: true })) || [];
+      // "n:*" always matches the newest message, even when its UID is below n.
+      const pending = found
+        .filter((uid) => uid > Number(opts.cursor ?? 0))
+        .sort((a, b) => a - b);
+      const batch = pending.slice(0, opts.limit ?? pending.length);
       const deadline = Date.now() + (opts.fetchDeadlineMs ?? 20_000);
 
-      // PASS 1 — cheap, batched, metadata-only. No `source` requested.
+      // PASS 1 — metadata only. The stream is always read to the end.
       const metadata: MessageMetadata[] = [];
-      for await (const msg of client.fetch(searchCriteria, {
-        envelope: true,
-        flags: true,
-        uid: true,
-        bodyStructure: true,
-      })) {
-        if (opts.limit && count >= opts.limit) break;
-        if (Date.now() > deadline) break;
-        count++;
-        highestUid = Math.max(highestUid, msg.uid);
-        const attachments: EmailAdapterMessage["attachments"] = [];
-        if (msg.bodyStructure) {
-          walkAttachments(
-            msg.bodyStructure as unknown as Parameters<typeof walkAttachments>[0],
+      if (batch.length) {
+        for await (const msg of client.fetch(
+          batch.join(","),
+          { envelope: true, flags: true, uid: true, bodyStructure: true },
+          { uid: true },
+        )) {
+          const structure = msg.bodyStructure as unknown as BodyNode | undefined;
+          const attachments: EmailAdapterMessage["attachments"] = [];
+          if (structure) walkAttachments(structure, attachments);
+          metadata.push({
+            uid: msg.uid,
+            envelope: msg.envelope,
+            flags: msg.flags,
             attachments,
-          );
+            textParts: findTextParts(structure),
+          });
         }
-        metadata.push({
-          uid: msg.uid,
-          envelope: msg.envelope,
-          flags: msg.flags,
-          attachments,
-          estimatedBytes: estimateBodyStructureBytes(
-            msg.bodyStructure as unknown as Parameters<typeof estimateBodyStructureBytes>[0],
-          ),
-        });
       }
 
-      // PASS 2 — sequential, one UID at a time, gated by size. Body text
-      // extracted via mailparser — a real MIME parser rather than a
-      // hand-rolled multipart scanner, for the same "don't hand-roll what
-      // a battle-tested library already solves" reasoning as
-      // ImapFlow/Nodemailer themselves. Imported dynamically (once, here)
-      // rather than at module top-level — see this file's header comment
-      // on the Phase 9G cold-start fix; a repeat dynamic import of the
-      // same specifier resolves from Deno's module cache, so hoisting it
-      // outside the loop below just avoids redundant per-message calls.
-      // Explicit cast (rather than letting the dynamic import() expression's
-      // type infer on its own) — mailparser's simpleParser is overloaded
-      // (callback vs Promise-returning); TS resolves that overload set
-      // correctly through a static `import {...}` but collapses it to an
-      // unusable intersection type when resolved through a dynamic
-      // import()'s module namespace. Asserting the exact 1-argument,
-      // Promise-returning overload this file always calls sidesteps that
-      // resolution difference entirely, using the real (type-only,
-      // zero-runtime-cost) ParsedMail type rather than a hand-rolled shape.
-      const { simpleParser } = (await import("npm:mailparser@3")) as unknown as {
-        simpleParser: (source: Uint8Array) => Promise<ParsedMail>;
-      };
+      // PASS 2 — text parts only. Stop (never skip) when out of time, so the
+      // cursor never passes a message that was not fully read.
       const messages: EmailAdapterMessage[] = [];
-      // Phase 9G fix: this deadline check used to only gate whether to
-      // ATTEMPT a message's body fetch — once the deadline passed, every
-      // REMAINING message in `metadata` was still pushed to `messages`
-      // (with an empty body) and still counted toward `nextCursor` (via
-      // pass 1's own `highestUid`, computed independently of pass 2's
-      // real progress). That meant a message whose body fetch was
-      // skipped for running out of time had its body PERMANENTLY
-      // skipped — the cursor would already be past it, so it could never
-      // be re-fetched on a later sync. Live evidence (see the Phase 9G
-      // investigation reports) also showed 7 real messages fully
-      // fetched+parsed in one attempt before the OUTER 25s timeout fired
-      // — proving the work itself isn't stuck, there just isn't a
-      // reliable enough per-batch bound here to stay under that outer
-      // budget for a mailbox with many pending messages.
-      //
-      // Now: the loop actually STOPS once the deadline passes (mirroring
-      // pass 1's own `break`, and the exact "stop, don't discard, don't
-      // skip" invariant emailSyncCore.ts's own write-loop already
-      // enforces one layer up), `nextCursor` is capped to the last
-      // message this pass genuinely finished (not pass 1's independent
-      // `highestUid`), and `partial: true` tells the caller more remains
-      // — so the NEXT natural tick continues exactly where this one
-      // stopped, in a new, equally time-boxed attempt, rather than this
-      // one either silently losing message bodies or risking the outer
-      // hard-timeout/abort path at all under normal conditions.
       let pass2StoppedEarly = false;
-      let lastCompletedUid = 0;
       for (const rec of metadata) {
         if (Date.now() > deadline || signal?.aborted) {
           pass2StoppedEarly = true;
@@ -434,26 +373,17 @@ export async function imapListMessages(
         }
         let bodyText: string | undefined;
         let bodyHtml: string | undefined;
-        if (rec.estimatedBytes <= MAX_BODY_SOURCE_BYTES) {
-          try {
-            for await (const full of client.fetch(
-              { uid: String(rec.uid) },
-              { source: true },
-            )) {
-              if (full.source) {
-                try {
-                  const parsed = await simpleParser(full.source as Uint8Array);
-                  bodyText = parsed.text || undefined;
-                  bodyHtml =
-                    typeof parsed.html === "string" ? parsed.html : undefined;
-                } catch {
-                  // unparseable body — metadata/attachments still recorded
-                }
-              }
-            }
-          } catch {
-            // this one message's source fetch failed/timed out — leave
-            // its body empty and continue; never aborts the whole sync
+        try {
+          const { plain, html } = rec.textParts;
+          if (plain) bodyText = (await downloadText(client, rec.uid, plain)) || undefined;
+          if (html) bodyHtml = (await downloadText(client, rec.uid, html)) || undefined;
+          if (!bodyText && bodyHtml) bodyText = htmlToText(bodyHtml) || undefined;
+        } catch {
+          // A dead connection stops the batch here (retried next run); one
+          // unreadable body on a live connection keeps its headers and moves on.
+          if (client.usable === false) {
+            pass2StoppedEarly = true;
+            break;
           }
         }
 
@@ -500,19 +430,13 @@ export async function imapListMessages(
           folder: "inbox",
           attachments: rec.attachments,
         });
-        lastCompletedUid = rec.uid;
       }
 
+      const last = messages.at(-1)?.providerMessageId;
       return {
         messages,
-        nextCursor: pass2StoppedEarly
-          ? lastCompletedUid > 0
-            ? String(lastCompletedUid)
-            : (opts.cursor ?? null)
-          : highestUid > 0
-            ? String(highestUid)
-            : (opts.cursor ?? null),
-        partial: pass2StoppedEarly,
+        nextCursor: last ?? opts.cursor ?? null,
+        partial: pass2StoppedEarly || pending.length > batch.length,
       };
     } finally {
       lock.release();
@@ -684,3 +608,28 @@ export const imapSmtpAdapter: EmailProviderAdapter = {
     return { providerMessageId: info.messageId };
   },
 };
+
+/** Connects and authenticates to SMTP, then quits. Sends no mail. */
+export async function testSmtpConnection(
+  creds: EmailProviderCredentials,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!isImapSmtpCreds(creds)) return { ok: false, error: "Missing SMTP connection details." };
+  const { default: nodemailer } = await import("npm:nodemailer@6");
+  const transporter = nodemailer.createTransport({
+    host: creds.smtpHost,
+    port: creds.smtpPort,
+    secure: creds.smtpEncryption === "ssl",
+    auth: { user: creds.username, pass: creds.password },
+    connectionTimeout: 15_000,
+    greetingTimeout: 15_000,
+    socketTimeout: 20_000,
+  });
+  try {
+    await transporter.verify();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "SMTP connection failed." };
+  } finally {
+    transporter.close();
+  }
+}

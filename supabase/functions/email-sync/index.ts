@@ -42,9 +42,12 @@ import {
   claimSyncLock,
   decryptAccountCredentials,
   ensureSyncStateRow,
+  fetchPendingAttachment,
   releaseSyncLock,
+  type SyncAccount,
   syncOneMailbox,
 } from "../_shared/emailSyncCore.ts";
+import { imapSmtpAdapter, testSmtpConnection } from "../_shared/imapSmtpAdapter.ts";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -118,13 +121,38 @@ async function handle(req: Request): Promise<Response> {
     return jsonResponse({ error: "Not authenticated." }, 401);
   }
 
-  let body: { emailAccountId?: string };
+  // { emailAccountId } syncs; + action "test" only checks IMAP and SMTP logins;
+  // { attachmentId } downloads one listed attachment.
+  let body: { emailAccountId?: string; action?: "test"; attachmentId?: string };
   try {
     body = await req.json();
   } catch {
     return jsonResponse({ error: "Invalid JSON body." }, 400);
   }
-  if (!body.emailAccountId) {
+  // RLS decides what the caller may see, exactly as for the account below.
+  let attachment;
+  let providerMessageId = "";
+  let accountId = body.emailAccountId;
+  if (body.attachmentId) {
+    const { data, error } = await userClient
+      .from("email_attachments")
+      .select("id, organization_id, email_message_id, filename, mime_type, storage_path, processing_status")
+      .eq("id", body.attachmentId)
+      .maybeSingle();
+    if (error) return jsonResponse({ error: error.message }, 400);
+    if (!data) return jsonResponse({ error: "Attachment not found." }, 404);
+    const { data: message, error: messageError } = await userClient
+      .from("email_messages")
+      .select("email_account_id, provider_message_id")
+      .eq("id", data.email_message_id)
+      .maybeSingle();
+    if (messageError) return jsonResponse({ error: messageError.message }, 400);
+    if (!message) return jsonResponse({ error: "Attachment not found." }, 404);
+    attachment = data;
+    accountId = message.email_account_id;
+    providerMessageId = message.provider_message_id;
+  }
+  if (!accountId) {
     return jsonResponse({ error: "emailAccountId is required." }, 400);
   }
 
@@ -133,16 +161,17 @@ async function handle(req: Request): Promise<Response> {
   // for an account in a different org, gets zero rows back, exactly as
   // if the account didn't exist. No account, no data, no distinction
   // between "not yours" and "doesn't exist" leaked to the caller.
-  const { data: account, error: accountError } = await userClient
+  const { data: accountRow, error: accountError } = await userClient
     .from("email_accounts")
     .select(
       "id, organization_id, provider, imap_host, imap_port, imap_encryption, " +
         "smtp_host, smtp_port, smtp_encryption, imap_username, sync_window_days",
     )
-    .eq("id", body.emailAccountId)
+    .eq("id", accountId)
     .maybeSingle();
   if (accountError) return jsonResponse({ error: accountError.message }, 400);
-  if (!account) return jsonResponse({ error: "Email account not found." }, 404);
+  if (!accountRow) return jsonResponse({ error: "Email account not found." }, 404);
+  const account = accountRow as unknown as SyncAccount;
 
   const serviceClient = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
 
@@ -153,6 +182,36 @@ async function handle(req: Request): Promise<Response> {
   );
   if (!credResult.ok) {
     return jsonResponse({ error: credResult.error }, 500);
+  }
+
+  if (attachment) {
+    try {
+      const storagePath = await fetchPendingAttachment(
+        serviceClient,
+        account.provider,
+        credResult.credentials,
+        attachment,
+        providerMessageId,
+      );
+      return jsonResponse({ storagePath }, 200);
+    } catch (err) {
+      return jsonResponse(
+        { error: err instanceof Error ? err.message : "Could not fetch the attachment." },
+        502,
+      );
+    }
+  }
+
+  if (body.action === "test") {
+    if (account.provider !== "imap_smtp") {
+      return jsonResponse({ error: "Connection test is for IMAP/SMTP mailboxes." }, 400);
+    }
+    // Logs in to both servers and quits: nothing is sent or changed.
+    const [imap, smtp] = await Promise.all([
+      imapSmtpAdapter.testConnection(credResult.credentials),
+      testSmtpConnection(credResult.credentials),
+    ]);
+    return jsonResponse({ imap, smtp }, 200);
   }
 
   await ensureSyncStateRow(serviceClient, account.id, account.organization_id);

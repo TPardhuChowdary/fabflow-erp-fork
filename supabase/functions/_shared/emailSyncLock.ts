@@ -45,10 +45,45 @@ export async function claimSyncLock(
     .update({ status: "syncing", locked_until: lockedUntil })
     .eq("email_account_id", accountId)
     .or(`locked_until.is.null,locked_until.lt.${nowIso}`)
-    .select("id")
+    .select("id, consecutive_failures")
     .maybeSingle();
   if (error) throw new Error(error.message);
-  return !!claimed;
+  if (!claimed) return false;
+  // Count the attempt BEFORE syncing: the platform can kill the worker without
+  // running any catch, and that must still count toward the retry cap. Success
+  // resets it to 0. Safe read-then-write: we hold the lease.
+  const { error: countError } = await serviceClient
+    .from("email_sync_state")
+    .update({ consecutive_failures: (claimed.consecutive_failures ?? 0) + 1 })
+    .eq("email_account_id", accountId);
+  if (countError) throw new Error(countError.message);
+  return true;
+}
+
+export const STALE_SYNC_MESSAGE =
+  "The previous sync did not finish (the server stopped it). It will be retried automatically.";
+
+/** Rows left at "syncing" with no live lease belong to a killed run. */
+export async function recoverStaleSyncs(
+  // deno-lint-ignore no-explicit-any
+  serviceClient: any,
+): Promise<number> {
+  const { data, error } = await serviceClient
+    .from("email_sync_state")
+    .update({ status: "failed", locked_until: null, last_error: STALE_SYNC_MESSAGE })
+    .eq("status", "syncing")
+    .or(`locked_until.is.null,locked_until.lt.${new Date().toISOString()}`)
+    .select("email_account_id");
+  if (error) throw new Error(error.message);
+  const ids = (data ?? []).map((r: { email_account_id: string }) => r.email_account_id);
+  if (ids.length) {
+    await serviceClient
+      .from("email_accounts")
+      .update({ status: "sync_failed", status_detail: STALE_SYNC_MESSAGE })
+      .in("id", ids)
+      .in("status", ["connected", "sync_failed"]);
+  }
+  return ids.length;
 }
 
 // Releases the lease without disturbing whatever status syncOneMailbox

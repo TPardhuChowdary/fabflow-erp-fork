@@ -52,7 +52,7 @@ function makeMockDb() {
             if (!lockFree) return Promise.resolve({ data: null, error: null });
           }
           table.set(accountId, { ...existing, ...updateValues });
-          return Promise.resolve({ data: { id: accountId }, error: null });
+          return Promise.resolve({ data: { id: accountId, consecutive_failures: existing.consecutive_failures }, error: null });
         },
         // deno-lint-ignore no-explicit-any
         then(resolve: (v: any) => void) {
@@ -179,4 +179,14 @@ Deno.test("mailboxes beyond the overall budget are skipped, not marked failed", 
     true,
   );
   assertEquals(summary.skippedForBudget >= 1, true);
+});
+
+Deno.test("every claim counts an attempt up front, so a killed run still counts", async () => {
+  const { client, table } = makeMockDb();
+  await ensureSyncStateRow(client, "acct-8", "org-1");
+  await claimSyncLock(client, "acct-8", 5 * 60_000);
+  assertEquals(table.get("acct-8").consecutive_failures, 1);
+  await releaseSyncLock(client, "acct-8");
+  await claimSyncLock(client, "acct-8", 5 * 60_000);
+  assertEquals(table.get("acct-8").consecutive_failures, 2);
 });

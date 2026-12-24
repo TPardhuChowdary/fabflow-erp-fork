@@ -21,91 +21,62 @@ import { imapListMessages, withHardTimeout } from "./imapSmtpAdapter.ts";
 
 interface MockMessage {
   uid: number;
-  fetchDelayMs?: number;
+  fetchDelayMs?: number; // delay of this message's body download
+  // deno-lint-ignore no-explicit-any
+  bodyStructure?: any;
+  failDownload?: boolean;
 }
 
-// A minimal ImapFlow-shaped mock: only the surface imapListMessages
-// actually calls (connect, getMailboxLock, fetch, close). Pass-1 fetch
-// (envelope/flags/bodyStructure) and pass-2 fetch (source) are
-// distinguished by the `source` option, matching the real adapter's own
-// two distinct client.fetch() call shapes.
+// A minimal ImapFlow-shaped mock: only what imapListMessages calls (connect,
+// getMailboxLock, search, fetch, download, close).
 function makeMockClient(messages: MockMessage[]) {
   let closeCalls = 0;
   let closed = false;
+  const downloads: string[] = [];
+  const searches: Record<string, unknown>[] = [];
   // deno-lint-ignore no-explicit-any
   const client: any = {
+    usable: true,
     async connect() {},
     async getMailboxLock(_box: string) {
       return { release() {} };
     },
-    fetch(criteria: { uid?: string }, fetchOpts: { source?: boolean }) {
-      const matching = criteria.uid
-        ? messages.filter((m) => String(m.uid) === criteria.uid)
-        : messages;
+    async search(criteria: Record<string, unknown>) {
+      searches.push(criteria);
+      return messages.map((m) => m.uid);
+    },
+    async *fetch(range: string) {
+      for (const uid of range.split(",").map(Number)) {
+        const m = messages.find((x) => x.uid === uid)!;
+        yield {
+          uid,
+          envelope: { from: [{ address: "a@example.com" }] },
+          flags: new Set<string>(),
+          bodyStructure: m.bodyStructure ?? { type: "text/plain" },
+        };
+      }
+    },
+    async download(uid: string, part: string) {
+      const m = messages.find((x) => String(x.uid) === uid)!;
+      if (m.fetchDelayMs) await new Promise((r) => setTimeout(r, m.fetchDelayMs));
+      if (closed || m.failDownload) throw new Error("download failed");
+      downloads.push(`${uid}:${part}`);
       return {
-        [Symbol.asyncIterator]() {
-          let i = 0;
-          return {
-            async next() {
-              if (closed || i >= matching.length) {
-                return { done: true, value: undefined };
-              }
-              const m = matching[i++];
-              // Delays only apply to the real (source) fetch — matching
-              // the real adapter, where pass 1's metadata scan is cheap
-              // and fast, and pass 2's full-source fetch is the slow part
-              // this whole fix bounds.
-              if (fetchOpts.source && m.fetchDelayMs) {
-                await new Promise((r) => setTimeout(r, m.fetchDelayMs));
-              }
-              if (fetchOpts.source) {
-                return {
-                  done: false,
-                  value: {
-                    uid: m.uid,
-                    source: new TextEncoder().encode(
-                      "Content-Type: text/plain\r\n\r\nbody",
-                    ),
-                  },
-                };
-              }
-              return {
-                done: false,
-                value: {
-                  uid: m.uid,
-                  envelope: { from: [{ address: "a@example.com" }] },
-                  flags: new Set<string>(),
-                  bodyStructure: undefined,
-                },
-              };
-            },
-          };
-        },
+        content: (async function* () {
+          yield new TextEncoder().encode("<p>Hello &amp; welcome</p>");
+        })(),
       };
     },
     close() {
       closed = true;
+      client.usable = false;
       closeCalls++;
     },
   };
-  return { client, getCloseCalls: () => closeCalls };
+  return { client, getCloseCalls: () => closeCalls, downloads, searches };
 }
 
 const baseOpts: ListMessagesOptions = { limit: 100 };
-
-// mailparser's dynamic import (see imapSmtpAdapter.ts's own header
-// comment) resolves near-instantly once Deno's module cache has it, but
-// costs real, sometimes-large wall-clock time on the FIRST resolution in
-// a fresh process — large enough to swallow the small test deadlines
-// below entirely before any real loop logic runs. Warming the cache once,
-// up front, with a generous deadline keeps every timing-sensitive test
-// after this one deterministic (measuring only the loop's own behavior,
-// not one-time module-resolution cost — the same cache-hit behavior a
-// real warm Edge Function isolate already gets in production).
-Deno.test("(setup) warm the mailparser dynamic-import cache for the timing-sensitive tests below", async () => {
-  const { client } = makeMockClient([{ uid: 1 }]);
-  await imapListMessages(client, { ...baseOpts, fetchDeadlineMs: 10_000 });
-});
 
 Deno.test("bounded batching: pass 2 stops once the deadline passes, without discarding messages already fetched", async () => {
   // 5 messages, each taking 50ms to fetch — a 120ms deadline should let
@@ -137,7 +108,7 @@ Deno.test("bounded batching: nextCursor is capped to the last message actually c
   const { client } = makeMockClient([
     { uid: 201, fetchDelayMs: 40 },
     { uid: 202, fetchDelayMs: 40 },
-    { uid: 999, fetchDelayMs: 40 }, // pass 1 sees this UID even though pass 2 never reaches it
+    { uid: 999, fetchDelayMs: 40 }, // listed in pass 1, never reached by pass 2
   ]);
   const result = await imapListMessages(client, {
     ...baseOpts,
@@ -332,4 +303,75 @@ Deno.test("withHardTimeout: a late settlement after timeout is ignored, not doub
   // an already-settled outer promise.
   resolveLate("too late");
   await new Promise((r) => setTimeout(r, 10));
+});
+
+Deno.test("limit: only the oldest new messages are taken, and the cursor stops there", async () => {
+  const { client, searches } = makeMockClient([{ uid: 5 }, { uid: 6 }, { uid: 7 }, { uid: 8 }]);
+  const result = await imapListMessages(client, { cursor: "5", limit: 2 });
+  // uid 5 is what IMAP returns for "6:*" when nothing is newer: never again.
+  assertEquals(result.messages.map((m) => m.providerMessageId), ["6", "7"]);
+  assertEquals(result.nextCursor, "7");
+  assertEquals(result.partial, true);
+  assertEquals(searches[0], { uid: "6:*" });
+});
+
+Deno.test("nothing new: no fetch, cursor unchanged", async () => {
+  const { client, downloads } = makeMockClient([{ uid: 9 }]);
+  const result = await imapListMessages(client, { cursor: "9", limit: 25 });
+  assertEquals(result, { messages: [], nextCursor: "9", partial: false });
+  assertEquals(downloads, []);
+});
+
+Deno.test("sync downloads text parts only; attachments are listed, with part id and type", async () => {
+  const { client, downloads } = makeMockClient([{
+    uid: 1,
+    bodyStructure: {
+      type: "multipart/mixed",
+      childNodes: [
+        {
+          part: "1",
+          type: "multipart/alternative",
+          childNodes: [{ part: "1.1", type: "text/plain" }, { part: "1.2", type: "text/html" }],
+        },
+        {
+          part: "2",
+          type: "application/pdf",
+          size: 1_244_164,
+          disposition: "attachment",
+          dispositionParameters: { filename: "po.pdf" },
+        },
+        {
+          part: "3",
+          type: "text/plain",
+          disposition: "attachment",
+          dispositionParameters: { filename: "notes.txt" },
+        },
+      ],
+    },
+  }]);
+  const [msg] = (await imapListMessages(client, { limit: 25 })).messages;
+  assertEquals(downloads, ["1:1.1", "1:1.2"]);
+  assertEquals(msg.attachments.map((a) => [a.id, a.filename, a.mimeType]), [
+    ["2", "po.pdf", "application/pdf"],
+    ["3", "notes.txt", "text/plain"],
+  ]);
+});
+
+Deno.test("an HTML-only, single-part message still gets readable text", async () => {
+  const { client, downloads } = makeMockClient([{ uid: 1, bodyStructure: { type: "text/html" } }]);
+  const [msg] = (await imapListMessages(client, { limit: 25 })).messages;
+  assertEquals(downloads, ["1:1"]);
+  assertEquals(msg.bodyText, "Hello & welcome");
+});
+
+Deno.test("one unreadable body keeps its headers; a dead connection stops the batch", async () => {
+  const live = makeMockClient([{ uid: 1, failDownload: true }, { uid: 2 }]);
+  const kept = await imapListMessages(live.client, { limit: 25 });
+  assertEquals(kept.messages.map((m) => m.providerMessageId), ["1", "2"]);
+  const dead = makeMockClient([{ uid: 1 }, { uid: 2, failDownload: true }, { uid: 3 }]);
+  dead.client.usable = false;
+  const stopped = await imapListMessages(dead.client, { limit: 25 });
+  assertEquals(stopped.messages.map((m) => m.providerMessageId), ["1"]);
+  assertEquals(stopped.nextCursor, "1");
+  assertEquals(stopped.partial, true);
 });

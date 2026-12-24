@@ -22,7 +22,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { listEmailAccounts, syncEmailAccount } from "@/lib/emailAccountsApi";
+import {
+  fetchEmailAttachment,
+  listEmailAccounts,
+  syncEmailAccount,
+} from "@/lib/emailAccountsApi";
 import {
   acknowledgeEmailAlert,
   listEmailAlerts,
@@ -363,6 +367,30 @@ export function EmailCenter() {
   };
 
   const downloadAttachment = async (attachment: EmailAttachment) => {
+    if (attachment.processingStatus === "pending") {
+      const wait = toast.loading(`Fetching ${attachment.filename}…`);
+      const fetched = await fetchEmailAttachment(attachment.id);
+      toast.dismiss(wait);
+      if (fetched.status !== "success" || !fetched.data) {
+        toast.error(fetched.error || "Could not fetch this attachment.");
+        return;
+      }
+      const { storagePath } = fetched.data;
+      setSelectedAttachments((prev) =>
+        prev.map((a) =>
+          a.id === attachment.id
+            ? { ...a, processingStatus: "stored", storagePath }
+            : a,
+        ),
+      );
+      // Browsers block a window opened after a wait, so open on the next click.
+      toast.success("Ready. Click it again to open.");
+      return;
+    }
+    if (attachment.processingStatus !== "stored") {
+      toast.error("Not available here. Open it in your mail program.");
+      return;
+    }
     const result = await getEmailAttachmentSignedUrl(attachment.storagePath);
     if (result.status !== "success" || !result.data) {
       toast.error(result.error || "Could not open this attachment.");
@@ -609,18 +637,24 @@ export function EmailCenter() {
                                 type="button"
                                 onClick={() => void downloadAttachment(att)}
                                 className="flex items-center gap-2 text-xs px-2.5 py-1.5 rounded-md border border-border bg-muted/30 hover:bg-muted transition-colors w-full text-left"
+                                title={att.filename}
                                 data-ocid="email_center.attachment_row"
                               >
                                 <Paperclip className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
                                 <span className="flex-1 truncate">
                                   {att.filename}
                                 </span>
-                                {att.processingStatus === "failed" && (
+                                {att.processingStatus !== "stored" && (
                                   <Badge
                                     variant="secondary"
                                     className="text-[10px]"
                                   >
-                                    Failed to process
+                                    {att.processingStatus === "pending"
+                                      ? "Click to fetch"
+                                      : att.processingStatus ===
+                                          "skipped_too_large"
+                                        ? "Too large: use your mail program"
+                                        : "Failed to process"}
                                   </Badge>
                                 )}
                               </button>

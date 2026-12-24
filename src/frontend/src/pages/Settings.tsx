@@ -50,6 +50,7 @@ import {
   disconnectEmailAccount,
   listEmailAccounts,
   syncEmailAccount,
+  testEmailAccount,
   updateEmailAccountSettings,
 } from "@/lib/emailAccountsApi";
 import {
@@ -1495,6 +1496,23 @@ function EmailAccountsCard() {
     void refresh();
   };
 
+  const handleTest = async (id: string) => {
+    setSyncingId(id);
+    const result = await testEmailAccount(id);
+    setSyncingId(null);
+    if (result.status !== "success" || !result.data) {
+      toast.error(result.error || "Connection test failed.");
+      return;
+    }
+    const { imap, smtp } = result.data;
+    const line = (name: string, r: typeof imap) =>
+      r.ok ? `${name}: OK` : `${name}: ${r.error}`;
+    (imap.ok && smtp.ok ? toast.success : toast.error)(
+      `${line("Incoming (IMAP)", imap)} · ${line("Outgoing (SMTP)", smtp)}`,
+      { duration: 12000 },
+    );
+  };
+
   const handleMakeDefault = async (id: string, emailAddress: string) => {
     setSettingDefaultId(id);
     // A plain single-row update - the database trigger (once applied)
@@ -1610,6 +1628,17 @@ function EmailAccountsCard() {
                         )}
                       </Button>
                     )}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 text-xs"
+                      title="Check both logins. No email is sent."
+                      onClick={() => void handleTest(acct.id)}
+                      disabled={syncingId === acct.id}
+                      data-ocid="settings.email_accounts.test_button"
+                    >
+                      Test
+                    </Button>
                     <Button
                       variant="ghost"
                       size="icon"

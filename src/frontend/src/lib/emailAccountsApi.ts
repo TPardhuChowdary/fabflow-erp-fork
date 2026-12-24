@@ -220,6 +220,27 @@ export async function syncEmailAccount(
   });
 }
 
+/** Downloads one listed attachment from the mail server into storage. */
+export async function fetchEmailAttachment(
+  attachmentId: string,
+): Promise<WriteResult<{ storagePath: string }>> {
+  return invokeEmailFunction<{ storagePath: string }>("email-sync", {
+    attachmentId,
+  });
+}
+
+type LoginCheck = { ok: true } | { ok: false; error: string };
+
+/** Logs in to the mailbox's IMAP and SMTP servers. Sends nothing. */
+export async function testEmailAccount(
+  emailAccountId: string,
+): Promise<WriteResult<{ imap: LoginCheck; smtp: LoginCheck }>> {
+  return invokeEmailFunction<{ imap: LoginCheck; smtp: LoginCheck }>(
+    "email-sync",
+    { emailAccountId, action: "test" },
+  );
+}
+
 export async function disconnectEmailAccount(
   id: string,
 ): Promise<WriteResult<never>> {

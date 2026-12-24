@@ -1,4 +1,6 @@
-// Phase 9B — the dedicated, unattended multi-mailbox sync Edge Function.
+// Phase 9B — the dedicated, unattended sync Edge Function. Each run syncs ONE
+// mailbox (the one waiting longest): several in one worker exceeded the
+// platform's resource limit and the whole run was killed.
 // Same architecture as email-monitor (Phase 8), and deliberately
 // independent of it — this function never calls email-monitor and vice
 // versa; each is its own pg_cron -> pg_net -> Edge Function job. A
@@ -8,8 +10,9 @@
 //
 //   trigger (pg_cron -> pg_net, once approved/enabled)
 //     -> this function (service-role, no user session, no LLM at all)
-//     -> trusted mailbox discovery (email_accounts, status='connected',
-//        every organization — never scoped to one org or one mailbox)
+//     -> recover runs that were killed mid-sync
+//     -> trusted mailbox discovery (email_accounts, every organization),
+//        then pickNextMailbox
 //     -> scanMailboxes (_shared/emailSyncLock.ts) — the same loop shape
 //        as email-monitor's own: ensure state row -> claim lock -> per
 //        mailbox try/catch/isolate -> release lock, plus the overall
@@ -30,8 +33,8 @@ import {
   decryptAccountCredentials,
   syncOneMailbox,
 } from "../_shared/emailSyncCore.ts";
-import { scanMailboxes } from "../_shared/emailSyncLock.ts";
-import { isRetryDue } from "../_shared/syncRetry.ts";
+import { recoverStaleSyncs, scanMailboxes } from "../_shared/emailSyncLock.ts";
+import { pickNextMailbox } from "../_shared/syncRetry.ts";
 
 function jsonResponse(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -40,23 +43,7 @@ function jsonResponse(body: unknown, status: number): Response {
   });
 }
 
-// Overall budget across ALL mailboxes in one invocation — the gap
-// identified in the Phase 9A audit (email-sync's own
-// SYNC_WALL_CLOCK_BUDGET_MS only ever bounded one mailbox at a time).
-//
-// Pre-deployment review correction: the deadline check in scanMailboxes
-// runs BEFORE starting a mailbox, not preemptively during one — so the
-// real worst-case wall-clock time is this budget PLUS however long the
-// one mailbox already in flight when the deadline trips takes to finish:
-// up to SYNC_WALL_CLOCK_BUDGET_MS (25s) for its own message loop, plus
-// one attachment upload already past that check's own withTimeout cap
-// (20s) if a slow upload was mid-flight, plus whatever headroom the
-// adapter's own internal IMAP/API timeouts need beyond that (claimed
-// bounded by imapSmtpAdapter.ts's own comments, not independently
-// re-verified against real numbers this session). 90s left too little
-// margin against the scheduler's own net.http_post timeout_milliseconds
-// (120000ms, see the scheduler-preparation migration) once that tail is
-// added — 60s leaves a full 60s of headroom instead of ~30s.
+// Unused headroom with one mailbox per run; scanMailboxes still requires it.
 const OVERALL_BUDGET_MS = 60_000;
 
 Deno.serve(async (req: Request) => {
@@ -113,9 +100,10 @@ async function handle(req: Request): Promise<Response> {
 
   const serviceClient = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
 
-  // Trusted mailbox discovery — every organization's every connected
-  // mailbox, in one query, exactly like email-monitor's own. No fixed
-  // count, no org filter, no LLM involvement anywhere in this function.
+  const recovered = await recoverStaleSyncs(serviceClient);
+
+  // Trusted mailbox discovery — every organization's mailboxes, from this
+  // function's own query; no org filter, no caller input.
   const { data: accounts, error: accountsError } = await serviceClient
     .from("email_accounts")
     .select(
@@ -129,38 +117,24 @@ async function handle(req: Request): Promise<Response> {
       500,
     );
   }
-  // A single transient failure used to flip a mailbox to sync_failed and drop it
-  // from every later scan forever. Failed mailboxes are now retried with a capped
-  // backoff (see _shared/syncRetry.ts); connected ones are always scanned.
-  const failedIds = (accounts ?? [])
-    .filter((a) => (a as unknown as { status: string }).status === "sync_failed")
-    .map((a) => (a as unknown as { id: string }).id);
-  const { data: failedState } = failedIds.length
-    ? await serviceClient
-        .from("email_sync_state")
-        .select("email_account_id, consecutive_failures, last_synced_at, updated_at")
-        .in("email_account_id", failedIds)
-    : { data: [] };
-  const stateById = new Map(
-    (failedState ?? []).map((s) => [s.email_account_id as string, s]),
+  // deno-lint-ignore no-explicit-any
+  const rows = (accounts ?? []) as any[];
+  const { data: states, error: statesError } = await serviceClient
+    .from("email_sync_state")
+    .select("email_account_id, consecutive_failures, updated_at, locked_until")
+    .in("email_account_id", rows.map((a) => a.id));
+  if (statesError) {
+    return jsonResponse({ error: `Could not read sync state: ${statesError.message}` }, 500);
+  }
+  const next = pickNextMailbox(
+    rows,
+    new Map((states ?? []).map((s) => [s.email_account_id as string, s])),
+    Date.now(),
   );
-  const due = (accounts ?? []).filter((a) => {
-    const acc = a as unknown as { id: string; status: string };
-    if (acc.status === "connected") return true;
-    const st = stateById.get(acc.id);
-    return isRetryDue(
-      st?.consecutive_failures ?? 0,
-      Math.max(
-        Date.parse(st?.last_synced_at ?? "") || 0,
-        Date.parse(st?.updated_at ?? "") || 0,
-      ),
-      Date.now(),
-    );
-  });
 
   const summary = await scanMailboxes(
     serviceClient,
-    due,
+    next ? [next] : [],
     OVERALL_BUDGET_MS,
     async (account) => {
       const credResult = await decryptAccountCredentials(
@@ -180,5 +154,5 @@ async function handle(req: Request): Promise<Response> {
     },
   );
 
-  return jsonResponse(summary, 200);
+  return jsonResponse({ ...summary, recovered }, 200);
 }

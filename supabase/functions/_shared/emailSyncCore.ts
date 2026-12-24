@@ -13,7 +13,7 @@ import { googleAdapter } from "./googleAdapter.ts";
 import { imapSmtpAdapter } from "./imapSmtpAdapter.ts";
 import { imapRemoteAdapter } from "./imapRemoteAdapter.ts";
 import { microsoftAdapter } from "./microsoftAdapter.ts";
-import type { EmailProviderAdapter } from "./emailAdapter.ts";
+import type { EmailAdapterMessage, EmailProviderAdapter } from "./emailAdapter.ts";
 
 const ADAPTERS: Record<"google" | "microsoft" | "imap_smtp", EmailProviderAdapter> = {
   google: googleAdapter,
@@ -21,13 +21,13 @@ const ADAPTERS: Record<"google" | "microsoft" | "imap_smtp", EmailProviderAdapte
   imap_smtp: imapSmtpAdapter,
 };
 
-export const MAX_MESSAGES_PER_SYNC = 25; // cost/time control — a single sync
-// call fetches at most this many messages; a very large backlog is
-// covered by repeated "Sync now" calls / the scheduled worker's next
-// tick, not by one unbounded call that could time out or hammer the
-// provider. Live-verified (see the Phase 1B deployment report): 200 was
-// too high — against a real mailbox, listing plus per-attachment
-// downloading could run past the Edge Function platform's execution limit.
+export const MAX_MESSAGES_PER_SYNC = 25; // per run; halved after each
+// unfinished attempt (see syncOneMailbox), so a batch too heavy for the worker
+// shrinks until it fits instead of failing the same way forever.
+
+export const MAX_ATTACHMENT_FETCH_BYTES = 8 * 1024 * 1024; // on-demand limit
+/** storage_path of a listed-but-not-downloaded attachment: prefix + part id. */
+export const PENDING_PREFIX = "pending:";
 
 // Lock/lease + the multi-mailbox scan loop live in emailSyncLock.ts —
 // split out deliberately so that file has no adapter ("npm:"-specifier)
@@ -39,16 +39,12 @@ export {
   claimSyncLock,
   ensureSyncStateRow,
   LOCK_LEASE_MS,
+  recoverStaleSyncs,
   releaseSyncLock,
   scanMailboxes,
 } from "./emailSyncLock.ts";
 
-export const SYNC_WALL_CLOCK_BUDGET_MS = 25_000; // Applies to THIS mailbox's
-// own message upsert + attachment download/upload loop specifically —
-// separate from imapSmtpAdapter.ts's own internal fetch deadline, and
-// separate from email-sync-scan's OWN overall (multi-mailbox) budget,
-// because attachment downloading happens here, after listMessages() has
-// already returned, and needs its own budget for the same reason.
+export const SYNC_WALL_CLOCK_BUDGET_MS = 25_000; // message write loop
 
 // Live-verified need (see the Phase 1B deployment report): the Storage
 // upload call below had no timeout of its own — unlike every IMAP-side
@@ -176,9 +172,27 @@ export async function syncOneMailbox(
 
   const { data: syncState } = await serviceClient
     .from("email_sync_state")
-    .select("cursor, last_synced_at, consecutive_failures")
+    .select("cursor, consecutive_failures")
     .eq("email_account_id", account.id)
     .maybeSingle();
+  // claimSyncLock already counted THIS attempt.
+  const priorFailures = Math.max(0, (syncState?.consecutive_failures ?? 1) - 1);
+
+  const fail = async (err: unknown): Promise<never> => {
+    // ImapFlow says just "Command failed"; the server's reason is in responseText.
+    const message =
+      (err as { responseText?: string })?.responseText ||
+      (err instanceof Error ? err.message : "Sync failed.");
+    await serviceClient
+      .from("email_sync_state")
+      .update({ status: "failed", last_error: message })
+      .eq("email_account_id", account.id);
+    await serviceClient
+      .from("email_accounts")
+      .update({ status: "sync_failed", status_detail: message })
+      .eq("id", account.id);
+    throw new Error(message);
+  };
 
   let result: Awaited<ReturnType<EmailProviderAdapter["listMessages"]>>;
   try {
@@ -188,32 +202,13 @@ export async function syncOneMailbox(
     result = await adapter.listMessages(credentials, {
       since,
       cursor: syncState?.cursor ?? undefined,
-      limit: MAX_MESSAGES_PER_SYNC,
+      limit: Math.max(1, MAX_MESSAGES_PER_SYNC >> priorFailures),
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Sync failed.";
-    await serviceClient
-      .from("email_sync_state")
-      .update({
-        status: "failed",
-        last_error: message,
-        consecutive_failures: (syncState?.consecutive_failures ?? 0) + 1,
-      })
-      .eq("email_account_id", account.id);
-    await serviceClient
-      .from("email_accounts")
-      .update({ status: "sync_failed", status_detail: message })
-      .eq("id", account.id);
-    throw new Error(message);
+    return await fail(err);
   }
 
   let newMessages = 0;
-  // Tracks the cursor value up to which messages have actually been
-  // WRITTEN, separate from result.nextCursor (which only means "fetched
-  // from the provider"). If the wall-clock budget below cuts the loop
-  // short, persisting result.nextCursor as-is would silently skip every
-  // already-fetched-but-not-yet-written message on the next sync — this
-  // variable is what prevents that data loss.
   let lastWrittenCursor: string | null = syncState?.cursor ?? null;
   const writeDeadline = Date.now() + SYNC_WALL_CLOCK_BUDGET_MS;
   let stoppedEarly = false;
@@ -222,272 +217,25 @@ export async function syncOneMailbox(
       stoppedEarly = true;
       break;
     }
-    const { data: messageRow, error: upsertError } = await serviceClient
-      .from("email_messages")
-      .upsert(
-        {
-          organization_id: account.organization_id,
-          email_account_id: account.id,
-          provider_message_id: msg.providerMessageId,
-          provider_thread_id: msg.providerThreadId ?? null,
-          // Phase 5 Email Operations — the real RFC822 Message-ID, only
-          // ever what the adapter itself reported (never fabricated
-          // here); null for messages an adapter doesn't yet capture it
-          // for (see emailAdapter.ts's own field comment).
-          provider_internet_message_id: msg.internetMessageId ?? null,
-          from_address: msg.fromAddress,
-          from_name: msg.fromName ?? null,
-          to_addresses: msg.toAddresses,
-          cc_addresses: msg.ccAddresses,
-          subject: msg.subject ?? null,
-          body_text: msg.bodyText ?? null,
-          body_html: msg.bodyHtml ?? null,
-          snippet: (msg.bodyText ?? msg.bodyHtml ?? "").slice(0, 240) || null,
-          sent_at: msg.sentAt ?? null,
-          is_read: msg.isRead,
-          folder: msg.folder,
-          has_attachments: msg.attachments.length > 0,
-          synced_at: new Date().toISOString(),
-        },
-        { onConflict: "email_account_id,provider_message_id" },
-      )
-      .select("id")
-      .single();
-    if (upsertError || !messageRow) continue; // one bad message must not fail the whole sync
+    try {
+      await storeMessage(serviceClient, account, msg);
+    } catch (err) {
+      // Never move the cursor past a message that was not fully recorded.
+      return await fail(err);
+    }
     newMessages++;
-
-    // Correctness fix (Phase 1 email-ingestion hardening): lastWrittenCursor
-    // used to advance to this message right here, before its attachments
-    // were processed at all — so a message whose attachment loop got cut
-    // off by the deadline below was still permanently "past the cursor"
-    // and could never be retried, leaving has_attachments=true with zero
-    // email_attachments rows forever. It now only advances after the
-    // attachment loop for THIS message finishes without being interrupted
-    // (see `attachmentsInterrupted` below) — a message with no attachments
-    // at all still advances immediately, since the loop body below simply
-    // never executes for it.
-    let attachmentsInterrupted = false;
-    for (const att of msg.attachments) {
-      // Re-checked per attachment, not just per message: a message with
-      // several attachments could otherwise blow the budget without the
-      // outer per-message check ever getting a chance to see it.
-      if (Date.now() > writeDeadline) {
-        attachmentsInterrupted = true;
-        stoppedEarly = true;
-        break;
-      }
-      // Live-verified need (see the Phase 1B deployment report): a real
-      // attachment large enough pushed the whole invocation past the Edge
-      // Function platform's own memory limit — a hard isolate kill that no
-      // JS-level try/catch or setTimeout can protect against, since the
-      // process is terminated from outside the V8 isolate entirely. The
-      // adapter already knows the size from bodyStructure (no download
-      // needed to find out), so checking it BEFORE ever pulling bytes into
-      // memory avoids the crash instead of racing to recover from it.
-      // 'skipped_too_large' is a processing_status the migration already
-      // defined for exactly this case.
-      const ATTACHMENT_MEMORY_CAP_BYTES = 8 * 1024 * 1024; // 8MB
-      if (att.sizeBytes && att.sizeBytes > ATTACHMENT_MEMORY_CAP_BYTES) {
-        // Idempotency guard (Phase 1 hardening): this outcome is
-        // deterministic and pre-download (decided from att.sizeBytes
-        // alone), so it has no content_hash to dedup on the way the
-        // "stored"/upload-failure paths below do. Now that an interrupted
-        // message can be legitimately revisited (see attachmentsInterrupted
-        // above), without this check a retry would re-insert an identical
-        // skipped_too_large row every single time this message is resynced.
-        const { data: alreadySkipped } = await serviceClient
-          .from("email_attachments")
-          .select("id")
-          .eq("email_message_id", messageRow.id)
-          .eq("filename", att.filename)
-          .eq("processing_status", "skipped_too_large")
-          .limit(1)
-          .maybeSingle();
-        if (!alreadySkipped) {
-          await serviceClient.from("email_attachments").insert({
-            organization_id: account.organization_id,
-            email_message_id: messageRow.id,
-            filename: att.filename,
-            mime_type: att.mimeType ?? null,
-            size_bytes: att.sizeBytes,
-            storage_path: "",
-            processing_status: "skipped_too_large",
-          });
-        }
-        continue;
-      }
-
-      // Dedup-aware storage (requirement #15): check for an existing
-      // attachment with the same (organization_id, content_hash) before
-      // downloading+uploading again. The hash can only be known AFTER
-      // downloading, so this still fetches the bytes once per attachment
-      // per sync run — the dedup saves the STORAGE write and the second
-      // copy, not the provider round-trip (a provider-side dedup would
-      // need the provider to expose a content hash up front, which none
-      // of the three adapters' listMessages() results include).
-      // Diagnostic breadcrumb only (filename/size, never content or
-      // credentials) — if this specific step ever stalls again, the next
-      // status check tells us exactly which attachment and how large,
-      // instead of a bare "stuck at syncing" with no further signal.
+    lastWrittenCursor = msg.providerMessageId;
+    // Checkpoint, so a killed run resumes here. Only IMAP's cursor is the
+    // message id (UID); OAuth cursors are opaque and saved at the end.
+    if (account.provider === "imap_smtp") {
       await serviceClient
         .from("email_sync_state")
-        .update({
-          last_error: `Downloading attachment "${att.filename}" (~${att.sizeBytes ?? "unknown"} bytes)...`,
-        })
+        .update({ cursor: lastWrittenCursor })
         .eq("email_account_id", account.id);
-
-      let bytes: Uint8Array;
-      try {
-        bytes = await adapter.getAttachment(credentials, msg.providerMessageId, att.id);
-      } catch {
-        // Idempotency guard (Phase 1 hardening): a download failure has no
-        // content_hash to dedup on (never reached), same reasoning as the
-        // skipped_too_large guard above — without this, a deterministic
-        // repeat failure (e.g. the provider genuinely can't serve this
-        // attachment) would re-insert an identical "failed" row on every
-        // retry of a message left incomplete by a sibling attachment.
-        const { data: alreadyFailed } = await serviceClient
-          .from("email_attachments")
-          .select("id")
-          .eq("email_message_id", messageRow.id)
-          .eq("filename", att.filename)
-          .eq("processing_status", "failed")
-          .limit(1)
-          .maybeSingle();
-        if (!alreadyFailed) {
-          await serviceClient.from("email_attachments").insert({
-            organization_id: account.organization_id,
-            email_message_id: messageRow.id,
-            filename: att.filename,
-            mime_type: att.mimeType ?? null,
-            size_bytes: att.sizeBytes ?? null,
-            storage_path: "",
-            processing_status: "failed",
-          });
-        }
-        continue;
-      }
-      const hash = await sha256Hex(bytes);
-
-      // Recovery cleanup (Phase 1 hardening): this download just SUCCEEDED,
-      // so any earlier "failed" marker for this same (message, filename)
-      // from a prior interrupted-then-retried sync is now stale — it
-      // predates hash computation (content_hash IS NULL is what scopes
-      // this to genuine download-failure markers, never the storage-upload
-      // -failure rows below, which already carry a content_hash and are
-      // instead deduped by the content_hash check that follows). Without
-      // this, a transient failure that later succeeds on retry would leave
-      // both the stale "failed" row and the new "stored" row behind.
-      await serviceClient
-        .from("email_attachments")
-        .delete()
-        .eq("email_message_id", messageRow.id)
-        .eq("filename", att.filename)
-        .eq("processing_status", "failed")
-        .is("content_hash", null);
-
-      // Live-verified fix (see the Phase 1B deployment report): the
-      // email_messages upsert dedups the MESSAGE row on repeated sync, but
-      // this attachment insert below is a plain insert, not an upsert —
-      // if this exact message's attachment is ever processed twice (a
-      // crash-retry, a manual cursor reset, ...), it created a genuine
-      // duplicate ROW even though the storage-reuse check further down
-      // already prevented a duplicate FILE. Scoped to THIS message
-      // specifically (not just org+hash) so a different message that
-      // happens to share identical attachment content — e.g. a forward —
-      // still correctly gets its own row.
-      const { data: alreadyRecorded } = await serviceClient
-        .from("email_attachments")
-        .select("id")
-        .eq("email_message_id", messageRow.id)
-        .eq("content_hash", hash)
-        .limit(1)
-        .maybeSingle();
-      if (alreadyRecorded) continue;
-
-      const { data: existing } = await serviceClient
-        .from("email_attachments")
-        .select("storage_path")
-        .eq("organization_id", account.organization_id)
-        .eq("content_hash", hash)
-        .limit(1)
-        .maybeSingle();
-      const storagePath =
-        existing?.storage_path ||
-        `${account.organization_id}/${messageRow.id}/${crypto.randomUUID()}-${att.filename}`;
-      if (!existing) {
-        let uploadError: { message: string } | null = null;
-        try {
-          const result = await withTimeout(
-            serviceClient.storage.from("email-attachments").upload(storagePath, bytes, {
-              contentType: att.mimeType || "application/octet-stream",
-              upsert: false,
-            }),
-            20_000,
-          );
-          uploadError = result.error;
-        } catch (err) {
-          uploadError = {
-            message: err instanceof Error ? err.message : "Upload timed out.",
-          };
-        }
-        if (uploadError) {
-          await serviceClient.from("email_attachments").insert({
-            organization_id: account.organization_id,
-            email_message_id: messageRow.id,
-            filename: att.filename,
-            mime_type: att.mimeType ?? null,
-            // Live-verified fix (see the Phase 1B deployment report):
-            // bodyStructure's att.sizeBytes is the provider's pre-download
-            // estimate (often the base64-encoded transfer size, not the
-            // decoded byte count) — once real `bytes` have actually been
-            // downloaded, that's the authoritative size, not the estimate.
-            size_bytes: bytes.byteLength,
-            storage_path: "",
-            content_hash: hash,
-            processing_status: "failed",
-          });
-          continue;
-        }
-      }
-      await serviceClient.from("email_attachments").insert({
-        organization_id: account.organization_id,
-        email_message_id: messageRow.id,
-        filename: att.filename,
-        mime_type: att.mimeType ?? null,
-        size_bytes: bytes.byteLength,
-        storage_path: storagePath,
-        content_hash: hash,
-        processing_status: "stored",
-      });
     }
-
-    if (attachmentsInterrupted) break; // deadline already passed — leave
-    // this message as the resume point (lastWrittenCursor NOT advanced to
-    // it) instead of looping to the top only to hit the same deadline
-    // check again on the next message.
-
-    lastWrittenCursor = msg.providerMessageId;
   }
 
-  // Only advance the cursor past every fetched message when every fetched
-  // message was actually written (loop completed normally). If the
-  // wall-clock budget cut the write loop short, persist lastWrittenCursor
-  // instead — see its declaration above for why using result.nextCursor
-  // here in that case would silently skip unwritten messages forever.
-  // (When the ADAPTER itself truncated — result.partial — result.nextCursor
-  // is already correctly capped to what it actually fetched, so no
-  // separate branch is needed for that case specifically.)
   const nextCursor = stoppedEarly ? lastWrittenCursor : result.nextCursor;
-  // Phase 9G fix: this used to only reflect THIS loop's own write budget —
-  // an adapter that itself returned a bounded, partial batch (see
-  // imapSmtpAdapter.ts's pass-2 fix) was invisible here, so a mailbox with
-  // more messages still pending than fit in one fetch would be reported
-  // (and left) as fully synced. Folding in result.partial makes the
-  // reported status/statusDetail honest either way, and — since
-  // email_sync_state.cursor already correctly stops short of the
-  // untouched messages via nextCursor above — the next natural tick still
-  // picks up exactly where either kind of partial attempt left off.
   const partial = stoppedEarly || Boolean(result.partial);
   const statusDetail = partial
     ? `Partial sync: ${newMessages} message(s) processed so far. Next sync will continue.`
@@ -513,4 +261,140 @@ export async function syncOneMailbox(
     .eq("id", account.id);
 
   return { newMessages, partial };
+}
+
+// Postgres text cannot hold NUL, which real mail sometimes contains.
+const clean = (v: string | null | undefined) => v?.replaceAll("\u0000", "");
+
+/** Writes one message and lists its attachments. Throws if either is lost. */
+async function storeMessage(
+  // deno-lint-ignore no-explicit-any
+  serviceClient: any,
+  account: SyncAccount,
+  msg: EmailAdapterMessage,
+): Promise<void> {
+  const row: Record<string, unknown> = {
+    organization_id: account.organization_id,
+    email_account_id: account.id,
+    provider_message_id: msg.providerMessageId,
+    provider_thread_id: msg.providerThreadId ?? null,
+    // Only ever what the adapter itself reported (never fabricated here).
+    provider_internet_message_id: msg.internetMessageId ?? null,
+    from_address: clean(msg.fromAddress),
+    from_name: clean(msg.fromName) ?? null,
+    to_addresses: msg.toAddresses,
+    cc_addresses: msg.ccAddresses,
+    subject: clean(msg.subject) ?? null,
+    sent_at: msg.sentAt ?? null,
+    is_read: msg.isRead,
+    folder: msg.folder,
+    has_attachments: msg.attachments.length > 0,
+    synced_at: new Date().toISOString(),
+  };
+  // Only send body columns we actually got: an upsert overwrites what it names,
+  // and a failed re-read must not blank a body stored earlier.
+  const body: Record<string, unknown> = {};
+  if (msg.bodyText) body.body_text = clean(msg.bodyText);
+  if (msg.bodyHtml) body.body_html = clean(msg.bodyHtml);
+  const snippet = clean(msg.bodyText ?? msg.bodyHtml)?.slice(0, 240);
+  if (snippet) body.snippet = snippet;
+
+  const upsert = (values: Record<string, unknown>) =>
+    serviceClient
+      .from("email_messages")
+      .upsert(values, { onConflict: "email_account_id,provider_message_id" })
+      .select("id")
+      .single();
+  let { data: saved, error } = await upsert({ ...row, ...body });
+  // A body the database rejects must not block the mailbox: keep the headers.
+  if (error) ({ data: saved, error } = await upsert(row));
+  if (error || !saved) {
+    throw new Error(`Could not save a message: ${error?.message ?? "no row returned"}`);
+  }
+  if (!msg.attachments.length) return;
+
+  const { data: known, error: knownError } = await serviceClient
+    .from("email_attachments")
+    .select("filename")
+    .eq("email_message_id", saved.id);
+  if (knownError) throw new Error(`Could not read attachments: ${knownError.message}`);
+  const have = new Map<string, number>();
+  for (const k of known ?? []) have.set(k.filename, (have.get(k.filename) ?? 0) + 1);
+
+  const missing = msg.attachments.filter((att) => {
+    const n = have.get(att.filename) ?? 0;
+    if (n > 0) have.set(att.filename, n - 1);
+    return n === 0;
+  });
+  if (!missing.length) return;
+  const { error: insertError } = await serviceClient.from("email_attachments").insert(
+    missing.map((att) => {
+      const tooLarge = (att.sizeBytes ?? 0) > MAX_ATTACHMENT_FETCH_BYTES;
+      return {
+        organization_id: account.organization_id,
+        email_message_id: saved.id,
+        filename: att.filename,
+        mime_type: att.mimeType ?? null,
+        size_bytes: att.sizeBytes ?? null,
+        storage_path: tooLarge ? "" : `${PENDING_PREFIX}${att.id}`,
+        processing_status: tooLarge ? "skipped_too_large" : "pending",
+      };
+    }),
+  );
+  if (insertError) throw new Error(`Could not record attachments: ${insertError.message}`);
+}
+
+/** Downloads ONE listed attachment into storage and returns its path. */
+export async function fetchPendingAttachment(
+  // deno-lint-ignore no-explicit-any
+  serviceClient: any,
+  provider: string,
+  // deno-lint-ignore no-explicit-any
+  credentials: any,
+  attachment: {
+    id: string;
+    organization_id: string;
+    email_message_id: string;
+    filename: string;
+    mime_type: string | null;
+    storage_path: string;
+    processing_status: string;
+  },
+  providerMessageId: string,
+): Promise<string> {
+  if (attachment.processing_status === "stored") return attachment.storage_path;
+  if (
+    attachment.processing_status !== "pending" ||
+    !attachment.storage_path.startsWith(PENDING_PREFIX)
+  ) {
+    throw new Error("This attachment cannot be fetched here. Open it in your mail program.");
+  }
+  const adapter = ADAPTERS[provider as keyof typeof ADAPTERS] ?? imapSmtpAdapter;
+  const bytes = await adapter.getAttachment(
+    credentials,
+    providerMessageId,
+    attachment.storage_path.slice(PENDING_PREFIX.length),
+  );
+  const safeName = attachment.filename.replace(/[^A-Za-z0-9._ -]+/g, "_");
+  // Fixed path per row, so two clicks cannot leave two copies.
+  const path = `${attachment.organization_id}/${attachment.email_message_id}/${attachment.id}-${safeName}`;
+  const { error: uploadError } = await withTimeout<{ error: { message: string } | null }>(
+    serviceClient.storage.from("email-attachments").upload(path, bytes, {
+      contentType: attachment.mime_type || "application/octet-stream",
+      upsert: true,
+    }),
+    20_000,
+  );
+  if (uploadError) throw new Error(`Could not store the attachment: ${uploadError.message}`);
+  const { error } = await serviceClient
+    .from("email_attachments")
+    .update({
+      processing_status: "stored",
+      storage_path: path,
+      content_hash: await sha256Hex(bytes),
+      size_bytes: bytes.byteLength,
+    })
+    .eq("id", attachment.id);
+  if (error) throw new Error(`Could not record the attachment: ${error.message}`);
+  return path;
 }

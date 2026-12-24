@@ -12,7 +12,10 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { listEmailAccounts } from "@/lib/emailAccountsApi";
+import {
+  fetchEmailAttachment,
+  listEmailAccounts,
+} from "@/lib/emailAccountsApi";
 import {
   listEmailAttachments,
   listEmailMessages,
@@ -50,6 +53,9 @@ import type {
 import { Paperclip, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
+
+const canForward = (a: EmailAttachment) =>
+  a.processingStatus === "stored" || a.processingStatus === "pending";
 
 export type ComposerMode = "new" | "reply" | "forward";
 
@@ -284,11 +290,10 @@ export default function EmailComposerDialog({
     setKeepAtts(new Set());
     if (m.hasAttachments && mode === "forward") {
       void listEmailAttachments(m.id).then((r) => {
-        const stored = (r.status === "success" ? (r.data ?? []) : []).filter(
-          (a) => a.processingStatus === "stored",
-        );
-        setSourceAtts(stored);
-        setKeepAtts(new Set(stored.map((a) => a.id)));
+        // Show all of them: one that cannot be forwarded must not just vanish.
+        const all = r.status === "success" ? (r.data ?? []) : [];
+        setSourceAtts(all);
+        setKeepAtts(new Set(all.filter(canForward).map((a) => a.id)));
       });
     }
   }
@@ -326,6 +331,15 @@ export default function EmailComposerDialog({
     if (problem || !chosen) return;
     setBusy(true);
     try {
+      // Listed-only attachments are downloaded now; a failure stops the send.
+      for (const a of sourceAtts) {
+        if (!keepAtts.has(a.id) || a.processingStatus !== "pending") continue;
+        const fetched = await fetchEmailAttachment(a.id);
+        if (fetched.status !== "success")
+          throw new Error(
+            `Could not fetch "${a.filename}" from the mail server: ${fetched.error}`,
+          );
+      }
       const staged: StagedAttachment[] = [];
       for (const d of docFiles)
         staged.push(await stageEmailAttachment(files[d.id] as ShareFile));
@@ -655,6 +669,7 @@ export default function EmailComposerDialog({
                 <Checkbox
                   id={`src-${a.id}`}
                   checked={keepAtts.has(a.id)}
+                  disabled={!canForward(a)}
                   onCheckedChange={(c) =>
                     setKeepAtts((s) => {
                       const n = new Set(s);
@@ -670,7 +685,9 @@ export default function EmailComposerDialog({
                 >
                   {a.filename}{" "}
                   <span className="text-muted-foreground">
-                    (from the original email)
+                    {canForward(a)
+                      ? "(from the original email)"
+                      : "(cannot be forwarded from here)"}
                   </span>
                 </label>
                 <span className="text-muted-foreground">

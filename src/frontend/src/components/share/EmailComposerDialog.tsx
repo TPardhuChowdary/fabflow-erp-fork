@@ -16,6 +16,7 @@ import {
   fetchEmailAttachment,
   listEmailAccounts,
 } from "@/lib/emailAccountsApi";
+import { openPreview } from "@/lib/emailHtml";
 import {
   listEmailAttachments,
   listEmailMessages,
@@ -64,12 +65,6 @@ const fmtSize = (n: number) =>
   n >= 1048576
     ? `${(n / 1048576).toFixed(1)} MB`
     : `${Math.max(1, Math.round(n / 1024))} KB`;
-
-function previewFile(blob: Blob) {
-  const url = URL.createObjectURL(blob);
-  window.open(url, "_blank", "noopener");
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
-}
 
 /** To / Cc / Bcc: chips + typing, with contact suggestions from the linked customer/vendor. */
 function AddressField(props: {
@@ -688,7 +683,10 @@ export default function EmailComposerDialog({
                   variant="ghost"
                   className="h-6 px-2"
                   disabled={!files[d.id]}
-                  onClick={() => previewFile((files[d.id] as ShareFile).blob)}
+                  onClick={() => {
+                    const f = files[d.id] as ShareFile;
+                    openPreview(f.blob, f.fileName);
+                  }}
                 >
                   Preview
                 </Button>
@@ -738,7 +736,7 @@ export default function EmailComposerDialog({
                   size="sm"
                   variant="ghost"
                   className="h-6 px-2"
-                  onClick={() => previewFile(f)}
+                  onClick={() => openPreview(f, f.name)}
                 >
                   Preview
                 </Button>

@@ -11,6 +11,7 @@
 // them later is a new filter branch here, not a rework of this page.
 
 import { useAuth } from "@/AuthContext";
+import { EmailHtmlFrame } from "@/components/EmailHtmlFrame";
 import { StatusBadge } from "@/components/StatusBadge";
 import EmailComposerDialog from "@/components/share/EmailComposerDialog";
 import { Badge } from "@/components/ui/badge";
@@ -639,7 +640,7 @@ export function EmailCenter() {
                       </div>
                     )}
                   </div>
-                  <div className="flex-1 overflow-y-auto p-4 space-y-4">
+                  <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-4">
                     {loadingDetail ? (
                       <div className="flex items-center justify-center py-10 text-muted-foreground">
                         <Loader2 className="w-4 h-4 animate-spin" />
@@ -647,12 +648,9 @@ export function EmailCenter() {
                     ) : (
                       <>
                         {selectedMessage.bodyHtml ? (
-                          <div
-                            className="text-sm prose prose-sm max-w-none [&_a]:text-primary"
-                            // biome-ignore lint/security/noDangerouslySetInnerHtml: this is the message's OWN body from the connected mailbox, rendered read-only in an isolated container — same trust boundary as opening the email in any mail client; no user-authored content is ever injected here beyond what the mailbox itself returned.
-                            dangerouslySetInnerHTML={{
-                              __html: selectedMessage.bodyHtml,
-                            }}
+                          <EmailHtmlFrame
+                            key={selectedMessage.id}
+                            html={selectedMessage.bodyHtml}
                           />
                         ) : (
                           <p className="text-sm whitespace-pre-wrap">
@@ -660,7 +658,7 @@ export function EmailCenter() {
                           </p>
                         )}
                         {selectedAttachments.length > 0 && (
-                          <div className="space-y-1.5 pt-2 border-t border-border">
+                          <div className="shrink-0 space-y-1.5 pt-2 border-t border-border">
                             <p className="text-xs font-medium text-muted-foreground">
                               Attachments
                             </p>

@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/dialog";
 import { formatIST } from "@/lib/businessDate";
 import { saveBlob } from "@/lib/documentPdf";
+import { openPreview } from "@/lib/emailHtml";
 import { shareAccess } from "@/lib/share/access";
 import {
   canNativeShareFiles,
@@ -242,9 +243,8 @@ ${linkText(made)}`,
             className="h-6 px-2"
             disabled={!files[d.id]}
             onClick={() => {
-              const url = URL.createObjectURL((files[d.id] as ShareFile).blob);
-              window.open(url, "_blank", "noopener");
-              setTimeout(() => URL.revokeObjectURL(url), 60_000);
+              const f = files[d.id] as ShareFile;
+              openPreview(f.blob, f.fileName);
             }}
           >
             Preview

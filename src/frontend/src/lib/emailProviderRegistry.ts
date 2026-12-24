@@ -90,8 +90,8 @@ export const KNOWN_PROVIDERS: KnownProviderEntry[] = [
       imapPort: 993,
       imapEncryption: "ssl",
       smtpHost: "smtp.gmail.com",
-      smtpPort: 587,
-      smtpEncryption: "starttls",
+      smtpPort: 465,
+      smtpEncryption: "ssl",
     },
     credentialHint:
       "Gmail requires an App Password, not your normal Google password. Turn on 2-Step Verification, then generate one at myaccount.google.com/apppasswords.",
@@ -134,4 +134,23 @@ export function matchKnownProvider(
  * weaker guess — it's the same registry, addressed the other way. */
 export function getKnownProviderById(id: string): KnownProviderEntry | null {
   return KNOWN_PROVIDERS.find((p) => p.id === id) ?? null;
+}
+
+/** What the server really uses to send (mirrors effectiveSmtp in the Edge Functions):
+ * a Gmail mailbox saved on 587 is sent on 465, because Supabase blocks 587. */
+export function effectiveSmtp(
+  host: string,
+  port?: number,
+  encryption?: string,
+) {
+  const gmail587 = host.toLowerCase() === "smtp.gmail.com" && port === 587;
+  const secure = gmail587 || encryption === "ssl";
+  return {
+    port: gmail587 ? 465 : port,
+    security: secure
+      ? "SSL/TLS"
+      : encryption === "none"
+        ? "no encryption"
+        : "STARTTLS",
+  };
 }

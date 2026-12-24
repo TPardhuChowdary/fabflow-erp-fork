@@ -134,8 +134,9 @@ check(
     gmail?.config.imapPort === 993 &&
     gmail?.config.imapEncryption === "ssl" &&
     gmail?.config.smtpHost === "smtp.gmail.com" &&
-    gmail?.config.smtpPort === 587 &&
-    gmail?.config.smtpEncryption === "starttls",
+    // Google serves both 465 (implicit TLS) and 587; Supabase blocks 587.
+    gmail?.config.smtpPort === 465 &&
+    gmail?.config.smtpEncryption === "ssl",
 );
 check(
   "Gmail known-provider entry explicitly warns an App Password is required (never implies a normal password works)",

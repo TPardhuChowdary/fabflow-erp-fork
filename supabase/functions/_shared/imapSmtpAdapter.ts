@@ -475,6 +475,15 @@ export async function imapListMessages(
 const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024; // 25MB — matches every major
 // provider's own outbound limit; nothing legitimate exceeds this.
 
+/** Supabase blocks outbound ports 25 and 587. Gmail also serves implicit TLS on 465, so a stored
+ * 587 is upgraded here; the stored credentials are not touched. Mirrored for display in the app
+ * (lib/emailProviderRegistry.ts effectiveSmtp). */
+export function effectiveSmtp(creds: { smtpHost: string; smtpPort: number; smtpEncryption: string }) {
+  return creds.smtpHost.toLowerCase() === "smtp.gmail.com" && creds.smtpPort === 587
+    ? { host: creds.smtpHost, port: 465, secure: true }
+    : { host: creds.smtpHost, port: creds.smtpPort, secure: creds.smtpEncryption === "ssl" };
+}
+
 export const imapSmtpAdapter: EmailProviderAdapter = {
   capabilities: {
     oauth: false,
@@ -595,9 +604,7 @@ export const imapSmtpAdapter: EmailProviderAdapter = {
     }
     const { default: nodemailer } = await import("npm:nodemailer@6");
     const transporter = nodemailer.createTransport({
-      host: creds.smtpHost,
-      port: creds.smtpPort,
-      secure: creds.smtpEncryption === "ssl",
+      ...effectiveSmtp(creds),
       auth: { user: creds.username, pass: creds.password },
     });
     const info = await transporter.sendMail({
@@ -630,9 +637,7 @@ export async function testSmtpConnection(
   if (!isImapSmtpCreds(creds)) return { ok: false, error: "Missing SMTP connection details." };
   const { default: nodemailer } = await import("npm:nodemailer@6");
   const transporter = nodemailer.createTransport({
-    host: creds.smtpHost,
-    port: creds.smtpPort,
-    secure: creds.smtpEncryption === "ssl",
+    ...effectiveSmtp(creds),
     auth: { user: creds.username, pass: creds.password },
     connectionTimeout: 15_000,
     greetingTimeout: 15_000,

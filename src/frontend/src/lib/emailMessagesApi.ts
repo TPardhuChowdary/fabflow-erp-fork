@@ -58,7 +58,7 @@ function rowToEmailMessage(row: EmailMessageRow): EmailMessage {
     providerThreadId: row.provider_thread_id ?? undefined,
     providerInternetMessageId: row.provider_internet_message_id ?? undefined,
     fromAddress: row.from_address,
-    fromName: row.from_name ?? undefined,
+    fromName: row.from_name || undefined,
     toAddresses: row.to_addresses ?? [],
     ccAddresses: row.cc_addresses ?? [],
     subject: row.subject ?? undefined,

@@ -10,7 +10,9 @@
 // which is explicitly deferred to the next phase (see the plan). Adding
 // them later is a new filter branch here, not a rework of this page.
 
+import { useAuth } from "@/AuthContext";
 import { StatusBadge } from "@/components/StatusBadge";
+import EmailComposerDialog from "@/components/share/EmailComposerDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -40,6 +42,7 @@ import {
   markEmailMessageRead,
 } from "@/lib/emailMessagesApi";
 import { listEmailOutboundSends } from "@/lib/emailOutboundApi";
+import { hasPermission } from "@/permissions";
 import type {
   EmailAccount,
   EmailAlertStatus,
@@ -54,6 +57,7 @@ import {
   Check,
   CheckCheck,
   CornerUpLeft,
+  CornerUpRight,
   Inbox,
   Loader2,
   Mail,
@@ -182,6 +186,8 @@ const ALERT_ISSUE_TYPE_LABELS: Record<string, string> = {
 };
 
 export function EmailCenter() {
+  const { currentUser } = useAuth();
+  const [compose, setCompose] = useState<"reply" | "forward">();
   const [accounts, setAccounts] = useState<EmailAccount[]>([]);
   const [selectedAccountId, setSelectedAccountId] = useState<string>("all");
   const [folder, setFolder] = useState<FolderFilter>("all");
@@ -605,6 +611,33 @@ export function EmailCenter() {
                       {" → "}
                       {selectedMessage.toAddresses.join(", ")}
                     </p>
+                    {hasPermission(currentUser, "email.send") && (
+                      <div className="flex gap-2 mt-2">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={
+                            loadingDetail ||
+                            !selectedMessage.providerInternetMessageId
+                          }
+                          onClick={() => setCompose("reply")}
+                          data-ocid="email_center.reply"
+                        >
+                          <CornerUpLeft className="w-3.5 h-3.5 mr-1" />
+                          Reply
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={loadingDetail}
+                          onClick={() => setCompose("forward")}
+                          data-ocid="email_center.forward"
+                        >
+                          <CornerUpRight className="w-3.5 h-3.5 mr-1" />
+                          Forward
+                        </Button>
+                      </div>
+                    )}
                   </div>
                   <div className="flex-1 overflow-y-auto p-4 space-y-4">
                     {loadingDetail ? (
@@ -1150,6 +1183,15 @@ export function EmailCenter() {
           </div>
         </TabsContent>
       </Tabs>
+      {compose && selectedMessage && (
+        <EmailComposerDialog
+          docs={[]}
+          files={{}}
+          mode={compose}
+          initialSource={selectedMessage}
+          onClose={() => setCompose(undefined)}
+        />
+      )}
     </div>
   );
 }

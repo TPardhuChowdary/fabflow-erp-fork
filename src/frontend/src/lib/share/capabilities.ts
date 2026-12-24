@@ -121,3 +121,13 @@ export function fillTemplate(
 ): string {
   return text.replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k: string) => vars[k] ?? m);
 }
+
+/** The forwarded email's attachment that already is this file, so it is not attached twice. */
+export function sameNameAttachment<A extends { filename: string }>(
+  fileName: string | undefined,
+  attachments: A[],
+): A | undefined {
+  return fileName
+    ? attachments.find((a) => a.filename === fileName)
+    : undefined;
+}

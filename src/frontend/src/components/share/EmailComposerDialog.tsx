@@ -26,6 +26,7 @@ import {
   fillTemplate,
   isSendable,
   parseAddresses,
+  sameNameAttachment,
   suggestSender,
 } from "@/lib/share/capabilities";
 import { sendDraft } from "@/lib/share/emailSend";
@@ -156,6 +157,8 @@ interface Props {
   files: Record<string, ShareFile | undefined>;
   mode: ComposerMode;
   onClose: () => void;
+  /** Reply to / forward this message (Email Center) instead of searching for one. */
+  initialSource?: EmailMessage;
 }
 
 export default function EmailComposerDialog({
@@ -163,6 +166,7 @@ export default function EmailComposerDialog({
   files,
   mode,
   onClose,
+  initialSource,
 }: Props) {
   const settingsStore = useStore((s) => s.settings) as unknown as Record<
     string,
@@ -194,6 +198,8 @@ export default function EmailComposerDialog({
   const [source, setSource] = useState<EmailMessage>();
   const [sourceAtts, setSourceAtts] = useState<EmailAttachment[]>([]);
   const [keepAtts, setKeepAtts] = useState<Set<string>>(new Set());
+  // Forwarding must not go out while the original's attachments are unknown.
+  const [attsState, setAttsState] = useState<"ok" | "loading" | "failed">("ok");
 
   const first = docs[0];
   const customerName = docs.find((d) => d.customerName)?.customerName ?? "";
@@ -288,17 +294,30 @@ export default function EmailComposerDialog({
     }
     setSourceAtts([]);
     setKeepAtts(new Set());
+    setAttsState("ok");
     if (m.hasAttachments && mode === "forward") {
+      setAttsState("loading");
       void listEmailAttachments(m.id).then((r) => {
         // Show all of them: one that cannot be forwarded must not just vanish.
         const all = r.status === "success" ? (r.data ?? []) : [];
         setSourceAtts(all);
         setKeepAtts(new Set(all.filter(canForward).map((a) => a.id)));
+        setAttsState(r.status === "success" ? "ok" : "failed");
       });
     }
   }
 
-  const docFiles = docs.filter((d) => included.has(d.id) && files[d.id]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once, when the dialog opens
+  useEffect(() => {
+    if (initialSource) pickSource(initialSource);
+  }, []);
+
+  // A forwarded email that already carries a document's PDF sends that copy, not a second one.
+  const kept = sourceAtts.filter((a) => keepAtts.has(a.id));
+  const inOriginal = (id: string) =>
+    sameNameAttachment(files[id]?.fileName, kept);
+  const sharedDocs = docs.filter((d) => included.has(d.id) && files[d.id]);
+  const docFiles = sharedDocs.filter((d) => !inOriginal(d.id));
   const totalBytes =
     docFiles.reduce((n, d) => n + (files[d.id]?.blob.size ?? 0), 0) +
     extra.reduce((n, f) => n + f.size, 0) +
@@ -313,19 +332,23 @@ export default function EmailComposerDialog({
   const problem =
     !chosen || !isSendable(chosen)
       ? "Choose a mailbox to send from."
-      : needsSource
-        ? `Select the email to ${mode === "reply" ? "reply to" : "forward"}.`
-        : replyBlocked
-          ? "This message has no thread identity, so a reply cannot be threaded. Use Forward or New email."
-          : to.length === 0
-            ? "Add at least one recipient."
-            : !subject.trim()
-              ? "Add a subject."
-              : totalBytes > MAX_EMAIL_ATTACHMENT_BYTES
-                ? `Attachments are ${fmtSize(totalBytes)}; the limit is ${fmtSize(MAX_EMAIL_ATTACHMENT_BYTES)}.`
-                : docFiles.length < included.size
-                  ? "A document is still being prepared…"
-                  : "";
+      : attsState !== "ok"
+        ? attsState === "loading"
+          ? "Loading the original attachments…"
+          : "The original attachments could not be listed. Select the email again."
+        : needsSource
+          ? `Select the email to ${mode === "reply" ? "reply to" : "forward"}.`
+          : replyBlocked
+            ? "This message has no thread identity, so a reply cannot be threaded. Use Forward or New email."
+            : to.length === 0
+              ? "Add at least one recipient."
+              : !subject.trim()
+                ? "Add a subject."
+                : totalBytes > MAX_EMAIL_ATTACHMENT_BYTES
+                  ? `Attachments are ${fmtSize(totalBytes)}; the limit is ${fmtSize(MAX_EMAIL_ATTACHMENT_BYTES)}.`
+                  : sharedDocs.length < included.size
+                    ? "A document is still being prepared…"
+                    : "";
 
   async function send() {
     if (problem || !chosen) return;
@@ -377,13 +400,13 @@ export default function EmailComposerDialog({
           : mode === "forward"
             ? "email_forward"
             : "email";
-      for (const d of docFiles)
+      for (const d of sharedDocs)
         await recordShare(d, method, {
           recipient: to.join(", "),
           attachments: [
             {
               filename: files[d.id]?.fileName,
-              sizeBytes: files[d.id]?.blob.size,
+              sizeBytes: inOriginal(d.id)?.sizeBytes ?? files[d.id]?.blob.size,
             },
           ],
           outboundSendId: draft.data.id,
@@ -436,7 +459,7 @@ export default function EmailComposerDialog({
         </DialogHeader>
 
         <div className="min-w-0 space-y-3 text-sm">
-          {mode !== "new" && (
+          {mode !== "new" && !initialSource && (
             <div className="space-y-1.5 rounded-md border p-2">
               <Label htmlFor="share-email-search">Find the email</Label>
               <Input
@@ -631,7 +654,8 @@ export default function EmailComposerDialog({
               <div key={d.id} className="flex items-center gap-2 text-xs">
                 <Checkbox
                   id={`att-${d.id}`}
-                  checked={included.has(d.id)}
+                  checked={included.has(d.id) && !inOriginal(d.id)}
+                  disabled={!!inOriginal(d.id)}
                   onCheckedChange={(c) =>
                     setIncluded((s) => {
                       const n = new Set(s);
@@ -646,6 +670,12 @@ export default function EmailComposerDialog({
                   className="min-w-0 flex-1 truncate"
                 >
                   {files[d.id]?.fileName ?? d.fileName}
+                  {inOriginal(d.id) && (
+                    <span className="text-muted-foreground">
+                      {" "}
+                      (not added again: attached from the original email)
+                    </span>
+                  )}
                 </label>
                 <span className="text-muted-foreground">
                   {files[d.id]

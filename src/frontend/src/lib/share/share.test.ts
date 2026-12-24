@@ -7,6 +7,7 @@ import {
   isShareAbort,
   isValidEmail,
   parseAddresses,
+  sameNameAttachment,
   shareMessage,
   suggestSender,
   whatsappShareUrl,
@@ -217,6 +218,17 @@ check(
     .link,
 );
 check("no user -> nothing", !canDoOnDoc(null, "invoice", "share"));
+
+const originals = [{ filename: "Invoice_1.pdf", sizeBytes: 5 }];
+check(
+  "forward: same PDF already in the original -> reused",
+  sameNameAttachment("Invoice_1.pdf", originals)?.sizeBytes === 5,
+);
+check(
+  "forward: different or unprepared file -> attached",
+  !sameNameAttachment("Invoice_2.pdf", originals) &&
+    !sameNameAttachment(undefined, originals),
+);
 
 console.log(fail ? `\n${fail} FAILED` : "\nall ok");
 process.exit(fail ? 1 : 0);

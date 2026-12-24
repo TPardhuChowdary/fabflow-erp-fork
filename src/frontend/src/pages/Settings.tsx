@@ -53,6 +53,7 @@ import {
   testEmailAccount,
   updateEmailAccountSettings,
 } from "@/lib/emailAccountsApi";
+import { effectiveSmtp } from "@/lib/emailProviderRegistry";
 import {
   AlertTriangle,
   Archive,
@@ -1607,6 +1608,27 @@ function EmailAccountsCard() {
                         ● {statusInfo.label}
                       </span>
                     </div>
+                    {acct.smtpHost && (
+                      <p className="text-xs text-muted-foreground truncate">
+                        Sends via {acct.smtpHost}:
+                        {
+                          effectiveSmtp(
+                            acct.smtpHost,
+                            acct.smtpPort,
+                            acct.smtpEncryption,
+                          ).port
+                        }{" "}
+                        (
+                        {
+                          effectiveSmtp(
+                            acct.smtpHost,
+                            acct.smtpPort,
+                            acct.smtpEncryption,
+                          ).security
+                        }
+                        )
+                      </p>
+                    )}
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     {!acct.isDefaultSender && (

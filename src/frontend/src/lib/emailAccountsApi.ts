@@ -241,6 +241,18 @@ export async function testEmailAccount(
   );
 }
 
+/** Replaces the stored password after the server has verified both logins with it. */
+export async function updateEmailAccountPassword(
+  emailAccountId: string,
+  password: string,
+): Promise<WriteResult<{ ok: true }>> {
+  return invokeEmailFunction<{ ok: true }>("email-connect", {
+    action: "updatePassword",
+    emailAccountId,
+    password,
+  });
+}
+
 export async function disconnectEmailAccount(
   id: string,
 ): Promise<WriteResult<never>> {

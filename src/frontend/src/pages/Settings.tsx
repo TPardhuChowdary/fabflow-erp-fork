@@ -51,6 +51,7 @@ import {
   listEmailAccounts,
   syncEmailAccount,
   testEmailAccount,
+  updateEmailAccountPassword,
   updateEmailAccountSettings,
 } from "@/lib/emailAccountsApi";
 import { effectiveSmtp } from "@/lib/emailProviderRegistry";
@@ -1430,7 +1431,74 @@ const STATUS_LABELS: Record<string, { label: string; className: string }> = {
   disconnected: { label: "Disconnected", className: "text-muted-foreground" },
 };
 
+/** Mounted only while open, so the typed password is discarded on close. */
+function UpdatePasswordDialog({
+  account,
+  onClose,
+}: {
+  account: { id: string; emailAddress: string };
+  onClose: (updated: boolean) => void;
+}) {
+  const [password, setPassword] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    const result = await updateEmailAccountPassword(account.id, password);
+    setSaving(false);
+    if (result.status !== "success") {
+      toast.error(result.error || "Password not changed.", { duration: 12000 });
+      return;
+    }
+    toast.success(`Password updated for ${account.emailAddress}`);
+    onClose(true);
+  };
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && !saving && onClose(false)}>
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Update password</DialogTitle>
+        </DialogHeader>
+        <form onSubmit={(e) => void save(e)} className="space-y-3">
+          <p className="text-xs text-muted-foreground">
+            {account.emailAddress}. Both logins are checked first; emails and
+            settings stay as they are.
+          </p>
+          <Input
+            type="password"
+            autoComplete="new-password"
+            aria-label="New mailbox password"
+            placeholder="New mailbox password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            data-ocid="settings.email_accounts.new_password_input"
+          />
+          <DialogFooter>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={!password || saving}
+              data-ocid="settings.email_accounts.save_password_button"
+            >
+              {saving && (
+                <Loader2 className="w-3.5 h-3.5 mr-1.5 animate-spin" />
+              )}
+              Verify and save
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function EmailAccountsCard() {
+  const [passwordFor, setPasswordFor] = useState<{
+    id: string;
+    emailAddress: string;
+  } | null>(null);
   const [accounts, setAccounts] = useState<
     Awaited<ReturnType<typeof listEmailAccounts>>["data"]
   >([]);
@@ -1661,6 +1729,18 @@ function EmailAccountsCard() {
                     >
                       Test
                     </Button>
+                    {acct.connectionMethod === "imap_smtp" && (
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-7 w-7"
+                        title="Update password"
+                        onClick={() => setPasswordFor(acct)}
+                        data-ocid="settings.email_accounts.password_button"
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                      </Button>
+                    )}
                     <Button
                       variant="ghost"
                       size="icon"
@@ -1695,6 +1775,15 @@ function EmailAccountsCard() {
           </div>
         )}
       </CardContent>
+      {passwordFor && (
+        <UpdatePasswordDialog
+          account={passwordFor}
+          onClose={(updated) => {
+            setPasswordFor(null);
+            if (updated) void refresh();
+          }}
+        />
+      )}
       <ConnectEmailAccountDialog
         open={connectOpen}
         onOpenChange={setConnectOpen}

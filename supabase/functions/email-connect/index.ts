@@ -17,7 +17,8 @@
 
 import { createClient } from "jsr:@supabase/supabase-js@2";
 import { googleAdapter } from "../_shared/googleAdapter.ts";
-import { imapSmtpAdapter } from "../_shared/imapSmtpAdapter.ts";
+import { imapSmtpAdapter, testSmtpConnection } from "../_shared/imapSmtpAdapter.ts";
+import { decryptAccountCredentials } from "../_shared/emailSyncCore.ts";
 import { microsoftAdapter } from "../_shared/microsoftAdapter.ts";
 import type { EmailProviderAdapter } from "../_shared/emailAdapter.ts";
 
@@ -120,6 +121,10 @@ async function handle(req: Request): Promise<Response> {
   } catch {
     return jsonResponse({ error: "Invalid JSON body." }, 400);
   }
+  const change = body as unknown as { action?: string; emailAccountId?: string; password?: unknown };
+  if (change.action === "updatePassword") {
+    return await updatePassword(supabase, SUPABASE_URL, ENCRYPTION_KEY, change.emailAccountId, change.password);
+  }
   if (body.connectionMethod !== "imap_smtp") {
     return jsonResponse({ error: "Unsupported connection method." }, 400);
   }
@@ -220,4 +225,74 @@ async function handle(req: Request): Promise<Response> {
   }
 
   return jsonResponse(inserted, 200);
+}
+
+// Replaces only the password of a connected IMAP/SMTP mailbox. Same row, so its mail and history
+// stay. Nothing is written unless the new password logs in to BOTH servers. The service role is
+// used only after the permission check: to read the stored credentials (as email-sync does) and
+// to clear the retry counter.
+async function updatePassword(
+  // deno-lint-ignore no-explicit-any
+  userClient: any,
+  url: string,
+  key: string,
+  accountId: string | undefined,
+  password: unknown,
+): Promise<Response> {
+  if (!accountId || typeof password !== "string" || !password) {
+    return jsonResponse({ error: "Mailbox and new password are required." }, 400);
+  }
+  const { data: allowed } = await userClient.rpc("has_permission", { p_module: "email", p_action: "edit" });
+  if (allowed !== true) {
+    return jsonResponse({ error: "You don't have permission to edit mailboxes." }, 403);
+  }
+  // RLS: another organisation's mailbox is simply not found.
+  const { data: account } = await userClient
+    .from("email_accounts")
+    .select("id, connection_method")
+    .eq("id", accountId)
+    .maybeSingle();
+  if (!account) return jsonResponse({ error: "Email account not found." }, 404);
+  if (account.connection_method !== "imap_smtp") {
+    return jsonResponse({ error: "This mailbox does not sign in with a password." }, 400);
+  }
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!serviceKey) return jsonResponse({ error: "Server misconfigured: missing Supabase environment." }, 500);
+  const serviceClient = createClient(url, serviceKey);
+  const stored = await decryptAccountCredentials(serviceClient, account.id, key);
+  if (!stored.ok) return jsonResponse({ error: stored.error }, 500);
+
+  const credentials = { ...stored.credentials, password };
+  const [imap, smtp] = await Promise.all([
+    imapSmtpAdapter.testConnection(credentials),
+    testSmtpConnection(credentials),
+  ]);
+  if (!imap.ok || !smtp.ok) {
+    const why = [!imap.ok && `incoming (IMAP): ${imap.error}`, !smtp.ok && `outgoing (SMTP): ${smtp.error}`]
+      .filter(Boolean)
+      .join("; ");
+    return jsonResponse({ error: `Password not changed. Login failed, ${why}`.split(password).join("***") }, 400);
+  }
+
+  const { data: encrypted, error: encryptError } = await userClient.rpc("encrypt_email_credentials", {
+    p_plaintext: JSON.stringify(credentials),
+    p_key: key,
+  });
+  if (encryptError || !encrypted) {
+    return jsonResponse({ error: "Password not changed: could not securely store it." }, 500);
+  }
+  const { data: updated, error: updateError } = await userClient
+    .from("email_accounts")
+    .update({ encrypted_credentials: encrypted, status: "connected", status_detail: null })
+    .eq("id", account.id)
+    .select("id");
+  if (updateError || !updated?.length) {
+    return jsonResponse({ error: "Password not changed: the mailbox could not be updated." }, 403);
+  }
+  // A mailbox paused after repeated failed logins gets scheduled again.
+  await serviceClient
+    .from("email_sync_state")
+    .update({ consecutive_failures: 0, status: "idle", last_error: null })
+    .eq("email_account_id", account.id);
+  return jsonResponse({ ok: true }, 200);
 }

@@ -65,6 +65,7 @@ import {
   reviseAgentTurn,
   runAgentTurn,
 } from "@/agent/llm/orchestrator";
+import { nameOf, readableFields } from "@/agent/readable";
 import type { AgentIntent } from "@/agent/types";
 import {
   DEFAULT_VOICE_LANGUAGE,
@@ -260,6 +261,12 @@ const WRITE_ACTION_LABELS: Record<string, string> = {
   createSalaryAdvance: "Record salary advance",
   sendEmailReply: "Send email reply",
   sendNewEmail: "Send new email",
+  createInventoryItem: "Create stock item",
+  adjustInventoryStock: "Correct stock count",
+  fileDrawing: "File drawing",
+  editRecord: "Edit record",
+  saveMemory: "Save to memory",
+  forgetMemory: "Forget saved item",
 };
 
 function describePendingCall(call: PendingToolCall): {
@@ -329,11 +336,20 @@ function describePendingCall(call: PendingToolCall): {
       break;
     }
     case "recordInventoryPurchase":
+      if (p.inventoryItemId) parts.push(nameOf(String(p.inventoryItemId)));
       if (p.quantityPurchased !== undefined)
         parts.push(`${p.quantityPurchased} unit(s)`);
       if (p.supplierName) parts.push(`from ${p.supplierName}`);
       break;
+    case "adjustInventoryStock":
+      if (p.inventoryItemId) parts.push(nameOf(String(p.inventoryItemId)));
+      if (p.countedQuantity != null && p.countedQuantity !== "")
+        parts.push(`counted ${p.countedQuantity}`);
+      if (Number(p.quantityChange)) parts.push(`change ${p.quantityChange}`);
+      if (p.reason) parts.push(String(p.reason));
+      break;
     case "recordInventoryUsage": {
+      if (p.inventoryItemId) parts.push(nameOf(String(p.inventoryItemId)));
       if (p.quantityUsed !== undefined) parts.push(`${p.quantityUsed} unit(s)`);
       break;
     }
@@ -451,6 +467,12 @@ function describePendingCall(call: PendingToolCall): {
         parts.push(`₹${Number(p.totalAmount).toLocaleString("en-IN")}`);
       }
       if (p.paymentType) parts.push(String(p.paymentType));
+      if (p.billNumber) parts.push(`bill ${p.billNumber}`);
+      if (p.billDate) parts.push(`dated ${p.billDate}`);
+      if (Number(p.gstAmount))
+        parts.push(`GST ₹${Number(p.gstAmount).toLocaleString("en-IN")}`);
+      if (p.dueDate) parts.push(`due ${p.dueDate}`);
+      if (p.billAttachmentId) parts.push("bill file attached");
       break;
     }
     case "updatePayable": {
@@ -632,7 +654,7 @@ function describePendingCall(call: PendingToolCall): {
   }
   return {
     label,
-    detail: parts.length > 0 ? parts.join(" — ") : JSON.stringify(p),
+    detail: (parts.length > 0 ? parts : readableFields(p)).join(" — "),
   };
 }
 

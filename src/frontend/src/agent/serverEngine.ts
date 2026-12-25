@@ -26,6 +26,7 @@ import {
   withIds,
 } from "./llm/orchestrator";
 import { TOOL_CATALOG } from "./llm/tools";
+import { plain, readableFields } from "./readable";
 export { missingDataSets } from "./dataSets";
 import { looksSecret } from "./memory";
 import { type AgentQuery, QUERIES } from "./queries";
@@ -343,56 +344,6 @@ export interface AgentOutput {
 }
 
 /** What a person calls the record with this id, from what has been loaded. */
-function nameOf(id: string): string {
-  for (const list of Object.values(useStore.getState())) {
-    if (!Array.isArray(list)) continue;
-    const r = list.find((x) => x?.id === id) as
-      | Record<string, unknown>
-      | undefined;
-    if (!r) continue;
-    const label = [
-      r.invNo,
-      r.qtNo,
-      r.cpoNumber,
-      r.dcNo,
-      r.poNumber,
-      r.projectNo,
-      r.projectName,
-      r.name,
-      r.vendorName,
-    ]
-      .filter(Boolean)
-      .slice(0, 2)
-      .join(" ");
-    if (label) return label;
-  }
-  return id;
-}
-
-const ID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-const plain = (name: string) =>
-  name
-    .replace(/(Json|Id)$/, "")
-    .replace(/([A-Z])/g, " $1")
-    .toLowerCase();
-
-/** One input value in words: ids become names, lists become lines. */
-function shown(value: unknown): string {
-  if (typeof value === "string" && /^\s*[[{]/.test(value)) {
-    try {
-      return shown(JSON.parse(value));
-    } catch {}
-  }
-  if (Array.isArray(value))
-    return value.map((v) => `\n  • ${shown(v)}`).join("");
-  if (value && typeof value === "object")
-    return Object.entries(value)
-      .filter(([, v]) => v !== "" && v != null)
-      .map(([k, v]) => `${plain(k)} ${shown(v)}`)
-      .join(", ");
-  return String(value).replace(ID, nameOf).slice(0, 300);
-}
-
 /** What the user is asked to confirm. */
 async function describe(c: PendingToolCall): Promise<string> {
   if (c.name === "saveMemory")
@@ -400,15 +351,7 @@ async function describe(c: PendingToolCall): Promise<string> {
   if (c.name === "forgetMemory") return "forget one saved item";
   // names instead of ids need the current records
   await refreshFor(c.name, c.input);
-  const fields = Object.entries(c.input)
-    .filter(([k, v]) => v !== "" && v != null && k !== "confirmDuplicate")
-    // an attachment is "the file you sent", not an id
-    .map(([k, v]) =>
-      /attachment|filesJson/i.test(k)
-        ? "file: the one you sent"
-        : `${plain(k)}: ${shown(v)}`,
-    );
-  return `${plain(c.name)}${c.input.confirmDuplicate ? " (a second, separate entry)" : ""}\n${fields.join("\n")}`;
+  return `${plain(c.name)}${c.input.confirmDuplicate ? " (a second, separate entry)" : ""}\n${readableFields(c.input).join("\n")}`;
 }
 
 export async function answer(input: AgentInput): Promise<AgentOutput> {

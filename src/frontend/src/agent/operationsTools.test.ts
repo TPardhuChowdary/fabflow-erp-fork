@@ -43,18 +43,25 @@ bad(
 bad(
   "adjustInventoryStock",
   { inventoryItemId: "i", reason: "count" },
-  /exactly one/,
+  /countedQuantity or quantityChange/,
 );
-bad(
-  "adjustInventoryStock",
-  {
+// what the real model sends: the unused field as 0, or both numbers
+const adjust = (extra: object) =>
+  AGENT_ACTIONS.adjustInventoryStock.validate({
     inventoryItemId: "i",
     reason: "count",
-    countedQuantity: 1,
-    quantityChange: 1,
-  },
-  /exactly one/,
+    ...extra,
+  });
+assert.deepEqual(
+  [adjust({ countedQuantity: 165, quantityChange: 0 })].map((v) => [
+    v.counted,
+    v.change,
+  ]),
+  [[165, undefined]],
 );
+assert.equal(adjust({ countedQuantity: 0, quantityChange: 5 }).change, 5);
+assert.equal(adjust({ countedQuantity: 0, quantityChange: 0 }).counted, 0);
+assert.equal(adjust({ countedQuantity: 165, quantityChange: -5 }).change, -5);
 bad("editRecord", change("project", { totalQty: 5 }), /cannot be changed/);
 bad("editRecord", change("vendor", { constructor: "x" }), /cannot be changed/);
 bad("editRecord", change("invoice", { dueDate: "2026-02-30" }), /real date/);

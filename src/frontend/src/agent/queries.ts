@@ -319,10 +319,17 @@ export const searchInventoryItems: AgentQuery<
     required: ["name"],
   },
   execute: ({ name }) => {
-    const q = name.trim().toUpperCase();
-    const matches = useStore
-      .getState()
-      .inventoryItems.filter((i) => i.name.toUpperCase().includes(q));
+    // every word, in any order, plurals ignored: "screws" must find "M6 SCREW",
+    // or the model offers to create an item that already exists
+    const words = name
+      .trim()
+      .toUpperCase()
+      .split(/\s+/)
+      .map((w) => (w.length > 3 ? w.replace(/S$/, "") : w));
+    const matches = useStore.getState().inventoryItems.filter((i) => {
+      const stored = i.name.toUpperCase();
+      return words.every((w) => stored.includes(w));
+    });
     return {
       ok: true,
       message: `Found ${matches.length} matching inventory item(s).`,

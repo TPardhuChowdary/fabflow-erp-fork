@@ -27,6 +27,7 @@ import { attachmentIdOf } from "../documentUpload";
 import { compactHistory } from "../history";
 import { logTurn, recallBlock } from "../memory";
 import { runQuery } from "../queries";
+import { plain, readableFields } from "../readable";
 import type { AgentActionContext } from "../types";
 import {
   type AgentChatRequest,
@@ -135,13 +136,21 @@ something is UNKNOWN, say so plainly rather than filling the gap.
 
 CONFIRMATION AND WRITES:
 - Read-only tools run automatically, no confirmation needed.
-- Any tool that changes data only runs after the user explicitly
-  confirms in the UI — never tell the user an action is "done" until you
+- Calling a tool that changes data does NOT change anything yet: it only
+  shows the user a card with Confirm and Cancel buttons, and nothing runs
+  until they press Confirm. So the card IS the confirmation request. As
+  soon as you have the required details, CALL the tool in that same reply.
+  Never ask "please confirm" or "shall I" in words, and never list the
+  details and wait for a "yes" — without the call there is no button.
+  When the user corrects a proposed change, call the tool again with the
+  new values in the same reply. If a required detail is missing or
+  ambiguous, ask for it instead; never fill it in yourself.
+- Never tell the user an action is "done" until you
   see its real tool result with ok:true. If a write tool result shows
   ok:false, report the failure plainly and do not claim partial success
   for steps that did not run.
-- For a multi-step write plan, lay out the whole plan in your response so
-  the user can review it before confirming, then execute — and if a
+- For a multi-step write plan, say the plan in a sentence or two and call
+  its tools in the same reply — the card lists every step. If a
   later step fails after an earlier one succeeded, report exactly which
   steps succeeded and which did not. Never claim a full plan succeeded
   when only part of it did.
@@ -1264,10 +1273,11 @@ export function withIds(files: LlmContentBlock[]): LlmContentBlock[] {
 
 /** A proposal in one line, for the saved chat and for text-only channels. */
 export function describeCall(c: PendingToolCall): string {
-  const fields = Object.entries(c.input)
-    .filter(([k, v]) => k !== "signatureData" && v !== "" && v != null)
-    .map(([k, v]) => `${k}: ${String(v).slice(0, 120)}`);
-  return `${c.name} (${fields.join(", ")})`.slice(0, 600);
+  const { signatureData: _signature, ...input } = c.input as Record<
+    string,
+    unknown
+  >;
+  return `${plain(c.name)} (${readableFields(input).join(", ")})`.slice(0, 600);
 }
 
 /** One turn with the user's memory in the prompt, then logged with its cost.
@@ -1398,7 +1408,7 @@ export async function reviseAgentTurn(
       type: "tool_result" as const,
       tool_use_id: c.toolUseId,
       content:
-        "NOT performed. The user replied instead of confirming; their reply is the next message. If it corrects or adds details, call the tool again with the corrected values so they can confirm the new version. If it drops the action, do not call it. If it only agrees, call it again unchanged and ask them to press Confirm.",
+        "NOT performed. The user replied instead of confirming; their reply is the next message. If it corrects or adds details, call the tool again with the corrected values in this same reply (that shows the new card; do not ask in words first). If it drops the action, do not call it. If it only agrees, call it again unchanged and ask them to press Confirm.",
       is_error: true,
     })),
   };

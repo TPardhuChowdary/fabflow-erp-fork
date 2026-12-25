@@ -232,23 +232,28 @@ const adjustInventoryStock: AgentAction = {
       },
       quantityChange: {
         type: "number",
-        description: "Or the difference: positive adds, negative removes.",
+        description:
+          "Or the difference: positive adds, negative removes. Give one of the two.",
       },
       reason: { type: "string", description: "Why, in the user's words." },
     },
     required: ["inventoryItemId", "reason"],
   },
   validate: (p) => {
-    const counted =
+    let counted =
       p.countedQuantity == null || p.countedQuantity === ""
         ? undefined
         : Number(p.countedQuantity);
-    const change =
+    let change =
       p.quantityChange == null || p.quantityChange === ""
         ? undefined
         : Number(p.quantityChange);
-    if ((counted === undefined) === (change === undefined))
-      throw new Error("Give exactly one of countedQuantity or quantityChange.");
+    // the model fills the field it is not using with 0, or sends both
+    if (change === 0) change = undefined;
+    if (counted === 0 && change !== undefined && change > 0)
+      counted = undefined;
+    if (counted === undefined && change === undefined)
+      throw new Error("Give countedQuantity or quantityChange.");
     if (counted !== undefined && !(counted >= 0))
       throw new Error('"countedQuantity" cannot be negative.');
     if (change !== undefined && !(Number.isFinite(change) && change !== 0))
@@ -270,9 +275,17 @@ const adjustInventoryStock: AgentAction = {
       return fail(
         "No stock item has that id. Call searchInventoryItems first.",
       );
-    const change =
-      (p.change as number | undefined) ??
-      (p.counted as number) - item.quantityAvailable;
+    const counted = p.counted as number | undefined;
+    const difference =
+      counted === undefined
+        ? undefined
+        : Math.round((counted - item.quantityAvailable) * 1000) / 1000;
+    const given = p.change as number | undefined;
+    if (difference !== undefined && given !== undefined && difference !== given)
+      return fail(
+        `The count ${counted} and the change ${given} disagree: stock is ${item.quantityAvailable} ${item.unit}. Ask which is right.`,
+      );
+    const change = difference ?? (given as number);
     if (!change)
       return fail(
         `Stock is already ${item.quantityAvailable} ${item.unit}; nothing to change.`,

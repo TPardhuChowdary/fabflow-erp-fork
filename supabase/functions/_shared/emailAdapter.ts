@@ -65,6 +65,8 @@ export interface EmailAdapterMessage {
 }
 
 export interface ListMessagesOptions {
+  /** The adapter appends how long each step took. */
+  trace?: string[];
   /** Read the Sent folder instead of the Inbox (IMAP only). */
   folder?: "sent";
   /** Only messages sent on/after this date — used for the initial sync

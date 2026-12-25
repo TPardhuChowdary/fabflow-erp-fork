@@ -200,12 +200,16 @@ export async function syncOneMailbox(
   const writeDeadline = Date.now() + SYNC_WALL_CLOCK_BUDGET_MS;
   let newMessages = 0;
   let partial = false;
+  let stuck: string | null = null;
+  let trace: string[] = [];
 
   /** One folder, from its own saved position. */
   const syncFolder = async (folder: "sent" | undefined) => {
     const column = folder === "sent" ? "sent_cursor" : "cursor";
     const cursor: string | undefined = syncState?.[column] ?? undefined;
+    trace = [];
     const result = await adapter.listMessages(credentials, {
+      trace,
       folder,
       since: cursor ? undefined : new Date(account.sync_from),
       cursor,
@@ -234,6 +238,7 @@ export async function syncOneMailbox(
       .update({ [column]: stoppedEarly ? lastWritten : result.nextCursor })
       .eq("email_account_id", account.id);
     partial ||= stoppedEarly || Boolean(result.partial);
+    if (result.partial && !result.messages.length) stuck = `${folder ?? "Inbox"} made no progress: ${trace.join(", ")}`;
   };
 
   try {
@@ -247,12 +252,13 @@ export async function syncOneMailbox(
     try {
       await syncFolder("sent");
     } catch (err) {
-      sentProblem = `Sent folder could not be read: ${errorText(err)}`;
+      sentProblem = `Sent folder could not be read: ${errorText(err)} (${trace.join(", ")})`;
     }
   }
 
   const statusDetail =
     sentProblem ??
+    stuck ??
     (partial ? `Partial sync: ${newMessages} message(s) processed so far. Next sync will continue.` : null);
   await serviceClient
     .from("email_sync_state")

@@ -351,12 +351,17 @@ export async function imapListMessages(
   // one message failed, try the next."
   signal?: AbortSignal,
 ): Promise<ListMessagesResult> {
+  const started = Date.now();
+  // step timings, kept by the caller when a run makes no progress
+  const mark = (step: string) => opts.trace?.push(`${step} ${((Date.now() - started) / 1000).toFixed(1)}s`);
   try {
     await client.connect();
+    mark("connected");
     const sent = opts.folder === "sent";
     const path = sent ? await sentPath(client) : "INBOX";
     if (!path) return { messages: [], nextCursor: opts.cursor ?? null, partial: false };
     const lock = await client.getMailboxLock(path);
+    mark("opened");
     try {
       // cursor is the last processed UID (UIDs only ever increase); with no
       // cursor yet, search by date. SEARCH first so only this batch's metadata
@@ -372,6 +377,7 @@ export async function imapListMessages(
         .filter((uid) => uid > Number(opts.cursor ?? 0))
         .sort((a, b) => a - b);
       const batch = pending.slice(0, opts.limit ?? pending.length);
+      mark(`searched(${pending.length})`);
       const deadline = Date.now() + (opts.fetchDeadlineMs ?? 20_000);
 
       // PASS 1 — metadata only. The stream is always read to the end.
@@ -401,6 +407,8 @@ export async function imapListMessages(
           });
         }
       }
+
+      mark(`listed(${metadata.length}/${batch.length})`);
 
       // PASS 2 — text parts only. Stop (never skip) when out of time, so the
       // cursor never passes a message that was not fully read.
@@ -479,6 +487,7 @@ export async function imapListMessages(
       }
 
       // Nothing readable on a lost connection is a failure, not an empty inbox.
+      mark(`read(${messages.length})`);
       if (batch.length && !messages.length && client.usable === false) {
         throw new Error("The connection to the mail server was lost.");
       }

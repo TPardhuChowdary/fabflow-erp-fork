@@ -183,9 +183,9 @@ export function WhatsAppSettingsCard() {
       </CardHeader>
       <CardContent className="space-y-3 text-sm">
         <p className="text-muted-foreground">
-          A verified number can ask questions, receive documents and make changes
-          with that user's permissions. Each change waits for Confirm. Only an
-          administrator can map another person's number.
+          A verified number can ask questions, receive documents and make
+          changes with that user's permissions. Each change waits for Confirm.
+          Only an administrator can map another person's number.
         </p>
         <label className="flex items-center gap-2">
           <input

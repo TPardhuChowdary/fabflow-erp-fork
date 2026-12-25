@@ -3,12 +3,16 @@
 // the app's own requests (status check, document delivery) by the user's token.
 // Secrets: WHATSAPP_APP_SECRET and WHATSAPP_VERIFY_TOKEN (required),
 // WHATSAPP_ACCESS_TOKEN and WHATSAPP_PHONE_NUMBER_ID (to actually send; without
-// them every reply is only recorded as "simulated"), OPENAI_API_KEY (voice).
+// them every reply is only recorded as "simulated"), OPENAI_API_KEY (voice),
+// PDF_RENDER_URL and PDF_RENDER_SECRET (optional: services/pdf-renderer, so
+// PDFs are made without anyone having FabFlow open).
 import * as supabaseJs from "jsr:@supabase/supabase-js@2";
 import createAgentEngine from "../_shared/agentEngine.js";
 
 const MAX_PER_HOUR = 30;
 const BUCKET = "shared-documents";
+// files people send are kept with the chat files, where they can be filed later
+const CHAT_BUCKET = "agent-documents";
 const PENDING_MINUTES = 10;
 const MEDIA_LIMIT: Record<string, number> = {
   image: 5_242_880,
@@ -19,6 +23,8 @@ const READABLE: Record<string, string> = { "image/jpeg": "jpg", "image/png": "pn
 const MEDIA_HOSTS = [".fbsbx.com", ".facebook.com", ".whatsapp.net", ".fbcdn.net"];
 const YES = /^\s*(yes|y|ok|okay|confirm|avunu|అవును|సరే)[\s.!]*$/iu;
 const NO = /^\s*(no|n|cancel|vaddu|వద్దు|కాదు)[\s.!]*$/iu;
+const HUMAN = /^\s*(((talk|speak|connect( me)?)( to| with)?( a| the)? ?(person|human|someone))|human)[\s.!?]*$/i;
+const BODY_LIMIT = 1024; // WhatsApp's limit for a message with buttons
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
@@ -35,15 +41,18 @@ export interface AgentInput {
   text: string;
   history: { role: "user" | "assistant"; text: string }[];
   attachments?: Record<string, unknown>[];
-  decision?: { pending: unknown; approved: boolean };
+  recentFiles?: Record<string, unknown>[];
+  serverRenders?: boolean;
+  decision?: { pending: unknown; approved?: boolean };
 }
 export interface AgentReply {
   text: string;
   tools: string[];
   files: { storagePath: string; fileName: string }[];
   confirm?: unknown;
+  queued?: string[];
 }
-export interface Outgoing { to: string; text?: string; document?: { link: string; filename: string } }
+export interface Outgoing { to: string; text?: string; document?: { link: string; filename: string }; buttons?: { id: string; title: string }[] }
 export interface Sent { status: "sent" | "simulated" | "failed"; id?: string; error?: string }
 export interface Deps {
   svc: Svc;
@@ -55,6 +64,10 @@ export interface Deps {
   transcribe: (bytes: Uint8Array, mime: string) => Promise<string | null>;
   /** the signed-in app user behind a request, with their permission check */
   appUser: (token: string) => Promise<{ id: string; can: (module: string, action: string) => Promise<boolean> } | null>;
+  /** keeps a file the user sent, as that user, and returns a link to it */
+  storeFile: (userId: string, path: string, bytes: Uint8Array, mime: string) => Promise<string | null>;
+  /** asks the render service to make a queued PDF, signed in as that user */
+  render: (userId: string, requestId: string) => Promise<string>;
   /** run after the response, so the provider is not kept waiting */
   defer: (work: Promise<unknown>) => void | Promise<unknown>;
 }
@@ -95,10 +108,14 @@ async function processMessage(m: any, d: Deps): Promise<void> {
   if (!link) return console.warn("whatsapp: ignored a message from an unmapped number");
 
   const type = String(m.type ?? "");
-  const typed = String((type === "text" ? m.text?.body : m[type]?.caption) ?? "").trim().slice(0, 1000);
+  // a tapped button says which proposal it belongs to
+  const pressed = type === "interactive" ? /^(yes|no):([0-9a-f-]{36})$/.exec(String(m.interactive?.button_reply?.id ?? "")) : null;
+  const typed = pressed
+    ? pressed[1] === "yes" ? "Confirm" : "Cancel"
+    : String((type === "text" ? m.text?.body : m[type]?.caption) ?? "").trim().slice(0, 1000);
   const base = { organization_id: link.organization_id, user_id: link.user_id, phone };
   // the unique provider id is the lock: a redelivery inserts nothing and stops here
-  const row = await d.svc.from("whatsapp_messages").insert({ ...base, wa_message_id: id, direction: "in", body: link.verified_at ? redact(typed) : "[verification]", media_type: type === "text" ? null : type, status: "processing" }).select("id").single();
+  const row = await d.svc.from("whatsapp_messages").insert({ ...base, wa_message_id: id, direction: "in", body: link.verified_at ? redact(typed) : "[verification]", media_type: type === "text" || pressed ? null : type, status: "processing" }).select("id").single();
   if (row.error) {
     if (row.error.code !== "23505") console.error("whatsapp: could not record a message:", row.error.code);
     return;
@@ -131,13 +148,18 @@ async function processMessage(m: any, d: Deps): Promise<void> {
     return;
   }
 
-  let stored = "";
-  let keep = false;
   try {
+    if (HUMAN.test(typed)) {
+      const { data: company } = await d.svc.from("company_settings").select("setting_value").eq("organization_id", link.organization_id).eq("setting_key", "company_profile").maybeSingle();
+      const p = (company?.setting_value ?? {}) as { companyName?: string; companyPhone?: string; companyEmail?: string };
+      const how = [p.companyPhone && `call ${p.companyPhone}`, p.companyEmail && `write to ${p.companyEmail}`].filter(Boolean).join(" or ");
+      await finish("answered");
+      return void (await reply({ text: how ? `To reach a person at ${p.companyName ?? "the office"}, ${how}.` : "Please contact your FabFlow administrator." }));
+    }
     let text = typed;
     let heard = "";
     const attachments: Record<string, unknown>[] = [];
-    if (type !== "text") {
+    if (type !== "text" && !pressed) {
       const limit = MEDIA_LIMIT[type];
       const file = limit && m[type]?.id ? await d.media(String(m[type].id), limit) : null;
       const mime = String(file?.mime ?? "").split(";")[0].trim();
@@ -145,15 +167,14 @@ async function processMessage(m: any, d: Deps): Promise<void> {
         heard = (await d.transcribe(file.bytes, mime))?.trim().slice(0, 1000) ?? "";
         text = heard;
       } else if (file && READABLE[mime]) {
-        const path = `${link.organization_id}/whatsapp-media/${crypto.randomUUID()}.${READABLE[mime]}`;
-        const up = await d.svc.storage.from(BUCKET).upload(path, file.bytes, { contentType: mime });
-        const signed = up.error ? null : await d.svc.storage.from(BUCKET).createSignedUrl(path, 600);
-        if (!signed || signed.error) throw new Error("could not store the attachment");
-        stored = path;
+        const fileName = String(m[type]?.filename ?? `attachment.${READABLE[mime]}`).slice(0, 120);
+        const path = `${link.organization_id}/${crypto.randomUUID()}/${fileName.replace(/[^\w.-]+/g, "_")}`;
+        const url = await d.storeFile(link.user_id, path, file.bytes, mime);
+        if (!url) throw new Error("could not store the attachment");
         attachments.push({
           type: mime === "application/pdf" ? "document" : "image",
-          url: signed.data.signedUrl,
-          fileName: String(m[type]?.filename ?? `attachment.${READABLE[mime]}`).slice(0, 120),
+          url,
+          fileName,
           mimeType: mime,
           sizeBytes: file.bytes.length,
         });
@@ -165,11 +186,17 @@ async function processMessage(m: any, d: Deps): Promise<void> {
       return void (await reply({ text: "I could not read that. Please send text, a voice note, a photo (JPG/PNG) or a PDF." }));
     }
 
-    // an action waiting for YES: the reply is used once, and anything else drops it
+    // an action waiting for YES is used once; any other reply is read as a correction
     let decision: AgentInput["decision"];
-    const { data: waiting } = await d.svc.from("whatsapp_pending_actions").delete().eq("phone", phone).eq("user_id", link.user_id).select("payload, expires_at").maybeSingle();
-    if (waiting && new Date(waiting.expires_at).getTime() > Date.now() && (YES.test(text) || NO.test(text)))
-      decision = { pending: waiting.payload, approved: YES.test(text) };
+    const claim = d.svc.from("whatsapp_pending_actions").delete().eq("phone", phone).eq("user_id", link.user_id);
+    // an old button must not confirm, or drop, a newer proposal
+    const { data: waiting } = await (pressed ? claim.eq("payload->>nonce", pressed[2]) : claim).select("payload, expires_at").maybeSingle();
+    if (waiting && new Date(waiting.expires_at).getTime() > Date.now())
+      decision = { pending: waiting.payload, approved: YES.test(text) ? true : NO.test(text) ? false : undefined };
+    else if (pressed) {
+      await finish("answered");
+      return void (await reply({ text: "That request is no longer waiting, so nothing was done. Please ask again." }));
+    }
 
     let question = text;
     if (m.context?.id) {
@@ -185,25 +212,38 @@ async function processMessage(m: any, d: Deps): Promise<void> {
       .filter((h) => h.body && (h.direction === "out" ? h.status !== "failed" : h.status === "answered"))
       .map((h) => ({ role: h.direction === "in" ? "user" as const : "assistant" as const, text: h.body as string }));
 
-    const answer = await d.runAgent(link.user_id, { text: question, history, attachments, decision });
-    keep = !!answer.confirm; // the attachment is still needed after YES
-    if (answer.confirm)
-      await d.svc.from("whatsapp_pending_actions").upsert({ phone, user_id: link.user_id, payload: answer.confirm, expires_at: new Date(Date.now() + PENDING_MINUTES * 60_000).toISOString() });
-    await reply({ text: `${heard ? `Heard: "${heard.slice(0, 200)}"\n\n` : ""}${answer.text}`.slice(0, 4000) });
+    // a file sent in the last half hour can still be filed or linked
+    const { data: earlier } = await d.svc.from("agent_turns").select("attachments").eq("user_id", link.user_id).eq("channel", "whatsapp").neq("attachments", "[]")
+      .gte("created_at", new Date(Date.now() - 1_800_000).toISOString()).order("created_at", { ascending: false }).limit(1).maybeSingle();
+    const serverRenders = !!d.env("PDF_RENDER_URL");
+
+    const answer = await d.runAgent(link.user_id, { text: question, history, attachments, recentFiles: earlier?.attachments ?? [], serverRenders, decision });
+    const full = `${heard ? `Heard: "${heard.slice(0, 200)}"\n\n` : ""}${answer.text}`.slice(0, 4000);
+    if (answer.confirm) {
+      const nonce = crypto.randomUUID();
+      await d.svc.from("whatsapp_pending_actions").upsert({ phone, user_id: link.user_id, payload: { ...(answer.confirm as object), nonce }, expires_at: new Date(Date.now() + PENDING_MINUTES * 60_000).toISOString() });
+      const buttons = [{ id: `yes:${nonce}`, title: "Confirm" }, { id: `no:${nonce}`, title: "Cancel" }];
+      // nothing to be confirmed is ever cut off: long details go first, then the buttons
+      if (full.length > BODY_LIMIT) await reply({ text: full });
+      await reply({ text: full.length > BODY_LIMIT ? "Do it as described above?" : full, buttons });
+    } else await reply({ text: full });
     for (const f of answer.files) {
       const signed = await d.svc.storage.from(BUCKET).createSignedUrl(f.storagePath, 600);
       if (signed.error) await reply({ text: "I could not attach the saved PDF. Please share it from FabFlow." });
       else await reply({ document: { link: signed.data.signedUrl, filename: f.fileName } });
     }
     await finish("answered", undefined, answer.tools, heard ? redact(heard) : undefined);
+    if (serverRenders)
+      for (const request of answer.queued ?? []) {
+        // if the render service is unreachable it stays queued for an open FabFlow
+        const made = await d.render(link.user_id, request).catch((e) => void console.error("whatsapp: render failed:", e instanceof Error ? e.message : e));
+        if (made === "failed") await reply({ text: "I could not make that PDF. Please send it from FabFlow." });
+      }
   } catch (e) {
     const why = e instanceof Error ? e.message : String(e);
     console.error("whatsapp: could not answer:", why);
     await finish("failed", why.slice(0, 300));
     await reply({ text: "Sorry, I could not get that just now. Please try again." });
-  } finally {
-    // what somebody sent is read once and not kept
-    if (stored && !keep) await d.svc.storage.from(BUCKET).remove([stored]);
   }
 }
 
@@ -352,14 +392,40 @@ export function liveDeps(env: (key: string) => string | undefined): Deps {
       const { client } = await signIn(userId);
       return (await client.rpc("document_allowed", { p_doc_type: docType })).data === true;
     },
-    send: async ({ to, text, document }) => {
+    storeFile: async (userId, path, bytes, mime) => {
+      const { client } = await signIn(userId);
+      const bucket = client.storage.from(CHAT_BUCKET);
+      if ((await bucket.upload(path, bytes, { contentType: mime })).error) return null;
+      return (await bucket.createSignedUrl(path, 60 * 60 * 24 * 365)).data?.signedUrl ?? null;
+    },
+    render: async (userId, requestId) => {
+      const { session } = await signIn(userId);
+      const res = await fetch(env("PDF_RENDER_URL")!, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env("PDF_RENDER_SECRET")}`, "Content-Type": "application/json" },
+        // the access token only: the render service cannot renew the sign-in
+        body: JSON.stringify({ requestId, session: { ...session, refresh_token: "not-shared" } }),
+        signal: AbortSignal.timeout(120_000),
+      });
+      if (!res.ok) throw new Error(`render service returned ${res.status}`);
+      return String((await res.json()).status);
+    },
+    send: async ({ to, text, document, buttons }) => {
       const token = env("WHATSAPP_ACCESS_TOKEN");
       const phoneId = env("WHATSAPP_PHONE_NUMBER_ID");
       if (!token || !phoneId) return { status: "simulated" };
       const res = await fetch(`${graph}/${phoneId}/messages`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ messaging_product: "whatsapp", to, ...(document ? { type: "document", document } : { type: "text", text: { body: text } }) }),
+        body: JSON.stringify({
+          messaging_product: "whatsapp",
+          to,
+          ...(document
+            ? { type: "document", document }
+            : buttons
+              ? { type: "interactive", interactive: { type: "button", body: { text }, action: { buttons: buttons.map((b) => ({ type: "reply", reply: b })) } } }
+              : { type: "text", text: { body: text } }),
+        }),
       });
       if (!res.ok) return { status: "failed", error: `WhatsApp returned ${res.status}` };
       return { status: "sent", id: (await res.json().catch(() => null))?.messages?.[0]?.id };

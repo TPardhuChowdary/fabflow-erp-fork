@@ -1,5 +1,6 @@
 // What the agent knows beyond live records: the company knowledge base and the
 // signed-in person's own memory. Row policies decide what each person may do.
+import { dropWaiting } from "@/agent/conversation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -390,6 +391,8 @@ export function AgentKnowledgeCard() {
                         .eq("user_id", currentUser?.id)
                         .select("id"),
                     );
+                    // a waiting Confirm holds the same conversation
+                    await dropWaiting(currentUser?.id ?? "");
                   }, "Conversation history deleted")
                 }
               >

@@ -119,6 +119,9 @@ export function Payables() {
     dueDate: "",
     projectId: "",
     notes: "",
+    billNumber: "",
+    billDate: "",
+    gstAmount: "",
   });
 
   // Add Payment modal
@@ -177,6 +180,13 @@ export function Payables() {
         toast.error("Invalid amount");
         return;
       }
+      const gst = addForm.gstAmount
+        ? Number.parseFloat(addForm.gstAmount)
+        : undefined;
+      if (gst !== undefined && !(gst >= 0 && gst <= total)) {
+        toast.error("GST must be between 0 and the total amount");
+        return;
+      }
       // Phase M.1 — remote-first. addPayable() is only called with the row
       // Supabase actually persisted (result.data), never a locally
       // fabricated id/createdAt/paidAmount.
@@ -188,6 +198,9 @@ export function Payables() {
         dueDate: addForm.dueDate,
         projectId: addForm.projectId || undefined,
         notes: addForm.notes.trim() || undefined,
+        billNumber: addForm.billNumber.trim() || undefined,
+        billDate: addForm.billDate || undefined,
+        gstAmount: gst,
       });
       if (result.status === "unauthenticated") {
         toast.error("Not signed in to the server - payable was not saved");
@@ -212,6 +225,9 @@ export function Payables() {
         dueDate: "",
         projectId: "",
         notes: "",
+        billNumber: "",
+        billDate: "",
+        gstAmount: "",
       });
     } finally {
       setIsSavingPayable(false);
@@ -478,6 +494,23 @@ export function Payables() {
                       </TableCell>
                       <TableCell className="text-sm font-medium">
                         {payable.vendorName}
+                        {(payable.billNumber || payable.billFiles) && (
+                          <span className="block text-xs font-normal text-muted-foreground">
+                            {payable.billNumber && `Bill ${payable.billNumber}`}
+                            {payable.billDate && ` · ${payable.billDate}`}
+                            {payable.billFiles?.map((f) => (
+                              <a
+                                key={f.url}
+                                href={f.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="ml-1 underline"
+                              >
+                                view
+                              </a>
+                            ))}
+                          </span>
+                        )}
                       </TableCell>
                       <TableCell>
                         <span className="text-xs bg-muted rounded px-1.5 py-0.5 text-muted-foreground">
@@ -715,6 +748,40 @@ export function Payables() {
                   min="0"
                   step="0.01"
                   data-ocid="payables.amount.input"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Supplier Bill No.</Label>
+                <Input
+                  value={addForm.billNumber}
+                  onChange={(e) =>
+                    setAddForm((f) => ({ ...f, billNumber: e.target.value }))
+                  }
+                  data-ocid="payables.bill_number.input"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Bill Date</Label>
+                <Input
+                  type="date"
+                  value={addForm.billDate}
+                  onChange={(e) =>
+                    setAddForm((f) => ({ ...f, billDate: e.target.value }))
+                  }
+                  data-ocid="payables.bill_date.input"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">GST in Total ₹</Label>
+                <Input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={addForm.gstAmount}
+                  onChange={(e) =>
+                    setAddForm((f) => ({ ...f, gstAmount: e.target.value }))
+                  }
+                  data-ocid="payables.gst_amount.input"
                 />
               </div>
               <div className="space-y-1">

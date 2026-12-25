@@ -78,12 +78,14 @@ import type {
   Project,
 } from "@/types";
 import { BUSINESS_QUERIES } from "./businessQueries";
+import { refreshFor } from "./dataSets";
 import { MEMORY_QUERIES } from "./memoryTools";
 import { PROGRAMME_QUERIES } from "./programmeQueries";
 import { ANY_USER, type ToolParameterSchema } from "./types";
 
 export interface AgentQueryContext {
   currentUser: AuthUser;
+  loaded?: Map<string, Promise<boolean>>;
 }
 
 export interface AgentQueryResult<T> {
@@ -464,6 +466,7 @@ export const searchInvoices: AgentQuery<
     status: string;
     totalAmount: number;
     paidAmount: number;
+    invoiceDate: string;
     dueDate: string;
   }>
 > = {
@@ -510,6 +513,7 @@ export const searchInvoices: AgentQuery<
         status: i.status,
         totalAmount: i.totalAmount,
         paidAmount: i.paidAmount,
+        invoiceDate: i.invoiceDate,
         dueDate: i.dueDate,
       })),
     };
@@ -1546,6 +1550,14 @@ export const getProjectDocuments: AgentQuery<
 // store or an existing API — none of them invent a fact FabFlow doesn't
 // already record.
 
+/** The server keeps customer POs in project.pos; poNumber is the older field. */
+const projectPoNumbers = (p: Project): string[] =>
+  p.pos?.length
+    ? p.pos.map((po) => po.poNumber)
+    : p.poNumber
+      ? [p.poNumber]
+      : [];
+
 export const getProjectPurchaseOrder: AgentQuery<
   { projectId: string },
   { poNumber: string | null; poDate: string | null; fileCount: number }
@@ -1566,16 +1578,25 @@ export const getProjectPurchaseOrder: AgentQuery<
       .getState()
       .projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, message: "Project not found." };
-    const hasPo = Boolean(project.poNumber);
+    const pos = project.pos ?? [];
+    const numbers = projectPoNumbers(project);
+    const fileCount =
+      pos.filter((p) => p.file).length + (project.poFiles?.length ?? 0);
     return {
       ok: true,
-      message: hasPo
-        ? `PO ${project.poNumber} recorded, ${project.poFiles?.length ?? 0} file(s) attached.`
+      message: numbers.length
+        ? `PO ${numbers.join(", ")} recorded, ${fileCount} file(s) attached.`
         : "No PO recorded for this project.",
       data: {
-        poNumber: project.poNumber || null,
-        poDate: project.poDate || null,
-        fileCount: project.poFiles?.length ?? 0,
+        poNumber: numbers[0] ?? null,
+        poDate: pos[0]?.poDate || project.poDate || null,
+        fileCount,
+        pos: pos.map((p) => ({
+          poNumber: p.poNumber,
+          poDate: p.poDate,
+          quantity: p.quantity,
+          status: p.status,
+        })),
       },
     };
   },
@@ -1841,7 +1862,7 @@ export const findAttentionItems: AgentQuery<
           });
         }
       }
-      if (!p.poNumber) {
+      if (!projectPoNumbers(p).length) {
         items.push({
           type: "no_po",
           projectId: p.id,
@@ -3897,6 +3918,12 @@ export async function runQuery(
     };
   }
   try {
+    const stale = await refreshFor(queryName, params, ctx.loaded);
+    if (stale)
+      return {
+        ok: false,
+        message: `I couldn't load the current ${stale}, so I can't answer this reliably. Try again in a moment.`,
+      };
     return await query.execute(params, ctx);
   } catch (err) {
     return {

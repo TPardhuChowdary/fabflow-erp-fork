@@ -1229,7 +1229,7 @@ interface Store {
     description: string,
     performedBy: string,
     metadata?: Record<string, string | number>,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
 
   // Stock Reservations
   stockReservations: StockReservation[];
@@ -3502,7 +3502,7 @@ export const useStore = create<Store>()(
       ) => {
         const s = get();
         const project = (s.projects || []).find((p) => p.id === projectId);
-        if (!project) return;
+        if (!project) return false;
         // Delegates to the add_project_activity() RPC — an atomic
         // server-side JSONB append — rather than reading activityLog
         // from local state, appending client-side, and writing the whole
@@ -3522,7 +3522,7 @@ export const useStore = create<Store>()(
         // denial, no session, etc.), the entry is simply not added
         // locally either, so the UI never claims a note/event was saved
         // when it wasn't.
-        if (result.status !== "success" || !result.data) return;
+        if (result.status !== "success" || !result.data) return false;
         const updatedProject = result.data;
         set((st) => ({
           projects: st.projects.map((p) =>
@@ -3540,6 +3540,7 @@ export const useStore = create<Store>()(
                 },
           ),
         }));
+        return true;
       },
 
       // ── Machinery actions ──────────────────────────────────────

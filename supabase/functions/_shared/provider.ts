@@ -57,5 +57,6 @@ export interface ChatResponse {
 }
 
 export interface ChatProvider {
-  complete(req: ChatRequest): Promise<ChatResponse>;
+  /** With onText the answer is streamed: text arrives piece by piece. */
+  complete(req: ChatRequest, onText?: (delta: string) => void): Promise<ChatResponse>;
 }

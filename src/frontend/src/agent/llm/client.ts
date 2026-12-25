@@ -84,8 +84,41 @@ export type AgentChatResult =
   | { ok: true; data: AgentChatResponse }
   | { ok: false; error: string };
 
+/** Reads a streamed reply: text pieces, then the finished response or an error. */
+export async function readAgentStream(
+  body: ReadableStream<Uint8Array>,
+  onText: (delta: string) => void,
+): Promise<AgentChatResult> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const events = buffer.split("\n\n");
+      buffer = events.pop() ?? "";
+      for (const event of events) {
+        if (!event.startsWith("data:")) continue;
+        const data = JSON.parse(event.slice(5));
+        if (data.delta) onText(data.delta);
+        else if (data.done) return { ok: true, data: data.done };
+        else if (data.error) return { ok: false, error: data.error };
+      }
+    }
+  } catch {
+    return {
+      ok: false,
+      error: "The connection dropped while the answer was arriving.",
+    };
+  }
+  return { ok: false, error: "The answer was cut off before it finished." };
+}
+
 export async function callAgentLLM(
   req: AgentChatRequest,
+  onText?: (delta: string) => void,
 ): Promise<AgentChatResult> {
   if (!isSupabaseConfigured) {
     return {
@@ -96,7 +129,7 @@ export async function callAgentLLM(
   const supabase = getSupabase();
   const { data, error } = await supabase.functions.invoke<
     AgentChatResponse & { error?: string }
-  >("agent-chat", { body: req });
+  >("agent-chat", { body: onText ? { ...req, stream: true } : req });
 
   if (error) {
     // Same FunctionsHttpError unwrapping settingsUsersApi.ts uses — the
@@ -114,6 +147,9 @@ export async function callAgentLLM(
     }
     return { ok: false, error: error.message };
   }
+  // a relay without streaming simply answers with the whole reply
+  if (onText && data instanceof Response && data.body)
+    return readAgentStream(data.body, onText);
   if (!data || data.error) {
     return {
       ok: false,

@@ -34,6 +34,16 @@ import {
   pushTurn,
 } from "@/agent/context";
 import {
+  claimWaiting,
+  conversationId,
+  dropWaiting,
+  loadTurns,
+  loadWaiting,
+  newConversation,
+  saveWaiting,
+  toHistory,
+} from "@/agent/conversation";
+import {
   ALLOWED_AGENT_MIME_TYPES,
   MAX_AGENT_FILE_BYTES,
   uploadAgentDocument,
@@ -52,6 +62,7 @@ import {
   type AgentTurnResult,
   type PendingToolCall,
   resumeAgentTurn,
+  reviseAgentTurn,
   runAgentTurn,
 } from "@/agent/llm/orchestrator";
 import type { AgentIntent } from "@/agent/types";
@@ -172,6 +183,8 @@ export interface AiChatEntry {
    * outcome looking like an ordinary reply. Never set on a plain read-only
    * answer. */
   confirmedAction?: boolean;
+  /** What became of this message's proposal; unset while it is waiting. */
+  outcome?: "confirmed" | "cancelled" | "replaced";
 }
 
 /** AI Agent redesign (see chat) — the AI panel's conversation state,
@@ -186,13 +199,12 @@ export interface AgentAiState {
   setAiChat: Dispatch<SetStateAction<AiChatEntry[]>>;
   aiMessages: LlmMessage[];
   setAiMessages: Dispatch<SetStateAction<LlmMessage[]>>;
-  aiPending: { messages: LlmMessage[]; pendingCalls: PendingToolCall[] } | null;
-  setAiPending: Dispatch<
-    SetStateAction<{
-      messages: LlmMessage[];
-      pendingCalls: PendingToolCall[];
-    } | null>
-  >;
+  aiPending: {
+    messages: LlmMessage[];
+    pendingCalls: PendingToolCall[];
+    waitingId?: string;
+  } | null;
+  setAiPending: Dispatch<SetStateAction<AgentAiState["aiPending"]>>;
   aiBusy: boolean;
   setAiBusy: Dispatch<SetStateAction<boolean>>;
   aiInstruction: string;
@@ -214,6 +226,9 @@ const WRITE_ACTION_LABELS: Record<string, string> = {
   createProject: "Create project",
   createRepeatOrder: "Create repeat order",
   createWorkCard: "Create work assignment",
+  recordEmailAlert: "Record email alert",
+  acknowledgeEmailAlert: "Acknowledge email alert",
+  resolveEmailAlert: "Resolve email alert",
   recordStageTransaction: "Record stage material movement",
   updateProductionStageStatus: "Update production stage status",
   assignQmsInspectionStage: "Assign QMS inspection stage",
@@ -257,6 +272,10 @@ function describePendingCall(call: PendingToolCall): {
   switch (call.name) {
     case "createCustomer":
       if (p.name) parts.push(String(p.name));
+      break;
+    case "recordEmailAlert":
+      if (p.severity) parts.push(String(p.severity));
+      if (p.summary) parts.push(String(p.summary));
       break;
     case "createProject":
     case "createRepeatOrder":
@@ -741,6 +760,10 @@ export function AgentPage({
   const [voiceInterim, setVoiceInterim] = useState("");
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [speakingEntryId, setSpeakingEntryId] = useState<string | null>(null);
+  // the answer being written, shown until the finished message replaces it
+  const [liveText, setLiveText] = useState("");
+  const onText = (delta: string | null) =>
+    setLiveText((t) => (delta === null ? "" : t + delta));
   const listenControllerRef = useRef<VoiceController | null>(null);
   const finalTranscriptRef = useRef("");
   // Production audit (see chat) — a plain ref, not `aiBusy` state, guards
@@ -773,6 +796,18 @@ export function AgentPage({
     });
   };
 
+  const settleProposal = (
+    calls: PendingToolCall[],
+    outcome: NonNullable<AiChatEntry["outcome"]>,
+  ) =>
+    setAiChat((c) =>
+      c.map((e) =>
+        e.pendingCalls?.[0]?.toolUseId === calls[0]?.toolUseId
+          ? { ...e, outcome }
+          : e,
+      ),
+    );
+
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // AI Agent redesign (see chat) — `confirmedAction` marks the message as
@@ -781,7 +816,7 @@ export function AgentPage({
   // ever true when this is called from handleAiConfirm (below), which is
   // the sole caller passing it — every call from handleAiSubmit leaves it
   // unset, since that path never resumes a confirmed write.
-  const applyAiTurnResult = (
+  const applyAiTurnResult = async (
     result: AgentTurnResult,
     opts?: { confirmedAction?: boolean },
   ) => {
@@ -798,10 +833,19 @@ export function AgentPage({
       ]);
       setAiPending(null);
     } else if (result.status === "awaiting_confirmation") {
+      // kept on the server first, so it survives a reload and runs only once
+      const waiting = {
+        id: crypto.randomUUID(),
+        messages: result.messages,
+        pendingCalls: result.pendingCalls,
+      };
+      const kept =
+        !!currentUser && (await saveWaiting(currentUser.id, waiting));
       setAiMessages(result.messages);
       setAiPending({
         messages: result.messages,
         pendingCalls: result.pendingCalls,
+        waitingId: kept ? waiting.id : undefined,
       });
       setAiChat((c) => [
         ...c,
@@ -831,6 +875,12 @@ export function AgentPage({
     const filesToSend = pendingFiles.filter((f) => !f.rejected);
     if ((!text && filesToSend.length === 0) || !currentUser) return;
     aiSubmitInFlightRef.current = true;
+    chatUsedRef.current = true;
+    const chat = {
+      currentUser,
+      conversationId: conversationId(currentUser.id),
+      onText,
+    };
     setAiInstruction("");
     setPendingFiles([]);
 
@@ -852,8 +902,17 @@ export function AgentPage({
       // hidden or retried automatically.
       const attachedFiles: LlmContentBlock[] = [];
       const uploadFailures: string[] = [];
-      for (const pf of filesToSend) {
-        const uploaded = await uploadAgentDocument(pf.file);
+      // uploaded side by side; results are taken in the order they were added
+      const uploads = await Promise.all(
+        filesToSend.map((pf) =>
+          uploadAgentDocument(pf.file).catch((e) => ({
+            ok: false as const,
+            fileName: pf.file.name,
+            error: e instanceof Error ? e.message : "Upload failed",
+          })),
+        ),
+      );
+      for (const uploaded of uploads) {
         if (uploaded.ok) {
           // Phase 20 (Group 2) — a PDF gets the "document" block (real
           // input_file reading, see openaiProvider.ts); everything else
@@ -886,13 +945,49 @@ export function AgentPage({
         (attachedFiles.length > 0
           ? "I've attached the file(s) above."
           : "(no files uploaded successfully)");
-      const result = await runAgentTurn(
-        effectiveText,
-        aiMessages,
-        { currentUser },
-        attachedFiles,
-      );
-      applyAiTurnResult(result);
+      let result: AgentTurnResult;
+      if (aiPending) {
+        // the old proposal can no longer be confirmed from this moment
+        const { messages, pendingCalls, waitingId } = aiPending;
+        setAiPending(null);
+        const claim = waitingId
+          ? await claimWaiting(currentUser.id, waitingId)
+          : "mine";
+        settleProposal(pendingCalls, "replaced");
+        result =
+          claim === "gone"
+            ? // used in another window: never tell the model it was not done
+              await runAgentTurn(
+                `${effectiveText}\n\n(The earlier proposal was already handled or has expired. Check the records before proposing it again.)`,
+                messages.slice(0, -1),
+                chat,
+                attachedFiles,
+              )
+            : await reviseAgentTurn(
+                messages,
+                pendingCalls,
+                effectiveText,
+                chat,
+                attachedFiles,
+              );
+        if (result.status === "error") {
+          // drop the unanswered proposal so the next message is valid
+          setAiMessages(messages.slice(0, -1));
+          result = {
+            status: "error",
+            message: `${result.message}\nNothing was saved. The earlier proposal was dropped, so ask again.`,
+          };
+        }
+      } else {
+        result = await runAgentTurn(
+          effectiveText,
+          aiMessages,
+          chat,
+          attachedFiles,
+        );
+      }
+      await applyAiTurnResult(result);
+      setLiveText("");
     } finally {
       // Production audit (see chat) — `finally` so a thrown error (e.g. an
       // unexpected upload rejection) can never leave the guard stuck true,
@@ -1028,17 +1123,51 @@ export function AgentPage({
   };
 
   const handleAiConfirm = async (approved: boolean) => {
-    if (!aiPending || !currentUser) return;
+    // the ref is set at once, so a double click cannot run the action twice
+    if (!aiPending || !currentUser || aiSubmitInFlightRef.current) return;
+    aiSubmitInFlightRef.current = true;
     setAiBusy(true);
-    const result = await resumeAgentTurn(
-      aiPending.messages,
-      aiPending.pendingCalls,
-      approved,
-      { currentUser },
-    );
-    setAiPending(null);
-    applyAiTurnResult(result, { confirmedAction: approved });
-    setAiBusy(false);
+    try {
+      if (aiPending.waitingId) {
+        const claim = await claimWaiting(currentUser.id, aiPending.waitingId);
+        if (claim !== "mine") {
+          const message =
+            claim === "gone"
+              ? "That action was already handled in another window, or it expired. Nothing was done now. Ask again if it is still needed."
+              : "The server could not be reached, so nothing was done. Press the button again.";
+          if (claim === "gone") {
+            settleProposal(aiPending.pendingCalls, "replaced");
+            setAiMessages(aiPending.messages.slice(0, -1));
+            setAiPending(null);
+          }
+          setAiChat((c) => [
+            ...c,
+            { id: crypto.randomUUID(), role: "error", text: message },
+          ]);
+          return;
+        }
+      }
+      settleProposal(
+        aiPending.pendingCalls,
+        approved ? "confirmed" : "cancelled",
+      );
+      const result = await resumeAgentTurn(
+        aiPending.messages,
+        aiPending.pendingCalls,
+        approved,
+        {
+          currentUser,
+          conversationId: conversationId(currentUser.id),
+          onText,
+        },
+      );
+      setAiPending(null);
+      await applyAiTurnResult(result, { confirmedAction: approved });
+      setLiveText("");
+    } finally {
+      aiSubmitInFlightRef.current = false;
+      setAiBusy(false);
+    }
   };
 
   const buildParseContext = (): ParseContext => ({
@@ -1241,6 +1370,10 @@ export function AgentPage({
     setVoiceState("idle");
     setVoiceInterim("");
     setVoiceError(null);
+    if (currentUser) {
+      newConversation(currentUser.id);
+      void dropWaiting(currentUser.id);
+    }
     setAiChat([]);
     setAiMessages([]);
     setAiPending(null);
@@ -1248,12 +1381,69 @@ export function AgentPage({
     setAiInstruction("");
   };
 
+  // After a reload or a new sign-in the chat is read back from the server.
+  const chatUsedRef = useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once per signed-in user; the setters are stable.
+  useEffect(() => {
+    if (!currentUser || aiChat.length) return;
+    let gone = false;
+    const userId = currentUser.id;
+    void Promise.all([
+      loadTurns(conversationId(userId)),
+      loadWaiting(userId),
+    ]).then(([turns, waiting]) => {
+      if (gone || chatUsedRef.current) return;
+      const entries: AiChatEntry[] = turns.flatMap((t) => {
+        const said = [
+          t.question,
+          ...t.attachments.map((a) =>
+            "fileName" in a ? `Attached ${a.fileName}` : "",
+          ),
+        ]
+          .filter(Boolean)
+          .join("\n");
+        const rows: AiChatEntry[] = [];
+        if (said)
+          rows.push({ id: crypto.randomUUID(), role: "user", text: said });
+        if (t.answer)
+          rows.push({
+            id: crypto.randomUUID(),
+            role: "agent",
+            text: t.answer,
+          });
+        return rows;
+      });
+      if (waiting) {
+        // the card replaces the one-line note saved for it
+        if (entries.at(-1)?.text.startsWith("Proposed, waiting")) entries.pop();
+        entries.push({
+          id: crypto.randomUUID(),
+          role: "agent",
+          text: "",
+          pendingCalls: waiting.pendingCalls,
+        });
+        setAiPending({
+          messages: waiting.messages,
+          pendingCalls: waiting.pendingCalls,
+          waitingId: waiting.id,
+        });
+      }
+      if (!entries.length) return;
+      lastSpokenIndexRef.current = entries.length;
+      setAiMessages(waiting ? waiting.messages : toHistory(turns));
+      setAiChat(entries);
+    });
+    return () => {
+      gone = true;
+    };
+  }, [currentUser?.id]);
+
   // AI Agent redesign (see chat) — auto-scroll to the newest message.
   const chatEndRef = useRef<HTMLDivElement>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: intentionally re-runs on every message/status change to re-scroll to bottom; none of the three are read inside the effect body itself.
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [aiChat, aiBusy, aiPending]);
+  }, [aiChat, aiBusy, aiPending, liveText]);
 
   // Voice (see chat) — a voice-initiated turn sets "processing" right
   // before the request goes out (see handleMicToggle's onEnd); once the
@@ -1529,9 +1719,13 @@ export function AgentPage({
                         <div className="mt-1 rounded-lg border border-warning/30 bg-warning/10 p-3 space-y-2.5">
                           <div className="flex items-center gap-1.5 text-xs font-semibold text-warning">
                             <AlertTriangle className="w-3.5 h-3.5" />
-                            AI is suggesting {entry.pendingCalls.length} change
-                            {entry.pendingCalls.length === 1 ? "" : "s"} —
-                            nothing has been done yet
+                            {entry.outcome === "confirmed"
+                              ? "Confirmed — see the reply below"
+                              : entry.outcome === "cancelled"
+                                ? "Cancelled — nothing was done"
+                                : entry.outcome === "replaced"
+                                  ? "Replaced by your reply — not done"
+                                  : `AI is suggesting ${entry.pendingCalls.length} change${entry.pendingCalls.length === 1 ? "" : "s"} — nothing has been done yet`}
                           </div>
                           <div className="space-y-1.5 text-sm">
                             {entry.pendingCalls.map((c, i) => {
@@ -1552,36 +1746,51 @@ export function AgentPage({
                               );
                             })}
                           </div>
-                          {aiPending?.pendingCalls === entry.pendingCalls && (
-                            <div className="flex gap-2 pt-0.5">
-                              <Button
-                                size="sm"
-                                onClick={() => handleAiConfirm(true)}
-                                disabled={aiBusy || Boolean(unsignedCall)}
-                                title={
-                                  unsignedCall
-                                    ? "Capture the required signature first"
-                                    : undefined
-                                }
-                              >
-                                Confirm
-                              </Button>
-                              <Button
-                                size="sm"
-                                variant="secondary"
-                                onClick={() => handleAiConfirm(false)}
-                                disabled={aiBusy}
-                              >
-                                Cancel
-                              </Button>
-                            </div>
-                          )}
+                          {!entry.outcome &&
+                            aiPending?.pendingCalls[0]?.toolUseId ===
+                              entry.pendingCalls[0]?.toolUseId && (
+                              <div className="flex gap-2 pt-0.5">
+                                <Button
+                                  size="sm"
+                                  onClick={() => handleAiConfirm(true)}
+                                  disabled={aiBusy || Boolean(unsignedCall)}
+                                  title={
+                                    unsignedCall
+                                      ? "Capture the required signature first"
+                                      : undefined
+                                  }
+                                >
+                                  Confirm
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  onClick={() => handleAiConfirm(false)}
+                                  disabled={aiBusy}
+                                >
+                                  Cancel
+                                </Button>
+                              </div>
+                            )}
                         </div>
                       )}
                     </div>
                   </div>
                 ))}
-                {aiBusy && !aiPending && (
+                {aiBusy && liveText && (
+                  <div className="flex items-start gap-2.5">
+                    <div className="flex items-center justify-center w-6 h-6 rounded-full bg-primary/15 text-primary shrink-0">
+                      <Bot className="w-3.5 h-3.5" />
+                    </div>
+                    <div
+                      className="max-w-[85%] text-sm whitespace-pre-wrap"
+                      data-ocid="agent.live_reply"
+                    >
+                      {liveText}
+                    </div>
+                  </div>
+                )}
+                {aiBusy && !aiPending && !liveText && (
                   <div className="flex items-center gap-2.5">
                     <div className="flex items-center justify-center w-6 h-6 rounded-full bg-primary/15 text-primary shrink-0">
                       <Bot className="w-3.5 h-3.5" />
@@ -1689,7 +1898,7 @@ export function AgentPage({
             size="icon"
             className="shrink-0 h-9 w-9"
             onClick={() => fileInputRef.current?.click()}
-            disabled={aiBusy || Boolean(aiPending)}
+            disabled={aiBusy}
             title={`Attach a PDF, JPG, or PNG (up to ${MAX_AGENT_FILE_BYTES / (1024 * 1024)}MB each)`}
             aria-label="Attach a file"
           >
@@ -1702,7 +1911,7 @@ export function AgentPage({
               size="icon"
               className="shrink-0 h-9 w-9"
               onClick={handleMicToggle}
-              disabled={aiBusy || Boolean(aiPending)}
+              disabled={aiBusy}
               title={
                 voiceState === "listening"
                   ? "Stop listening"
@@ -1732,9 +1941,11 @@ export function AgentPage({
             placeholder={
               voiceState === "listening"
                 ? "Listening…"
-                : `Message ${assistantName}…`
+                : aiPending
+                  ? "Type a correction, or Confirm / Cancel above"
+                  : `Message ${assistantName}…`
             }
-            disabled={aiBusy || Boolean(aiPending)}
+            disabled={aiBusy}
             rows={1}
             className="min-h-9 max-h-48 overflow-y-auto resize-none border-0 shadow-none focus-visible:ring-0 px-1.5 py-1.5"
             data-ocid="agent.composer.input"
@@ -1745,7 +1956,6 @@ export function AgentPage({
             onClick={() => void handleAiSubmit()}
             disabled={
               aiBusy ||
-              Boolean(aiPending) ||
               (!aiInstruction.trim() &&
                 pendingFiles.filter((f) => !f.rejected).length === 0)
             }

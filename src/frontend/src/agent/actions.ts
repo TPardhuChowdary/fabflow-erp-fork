@@ -21,6 +21,7 @@ import {
   createCompanyPORemote,
 } from "@/lib/companyPosApi";
 import { createCustomerRemote, updateCustomerRemote } from "@/lib/customersApi";
+import { resolveHsn } from "@/lib/defaultHsn";
 import {
   computeNextDcNumber,
   createDeliveryChallanRemote,
@@ -92,6 +93,7 @@ import {
 } from "@/lib/tendersApi";
 import { computeNextToolCode, createToolRemote } from "@/lib/toolsApi";
 import { createVendorRemote } from "@/lib/vendorsApi";
+import { categoryLabel } from "@/lib/workSpecs";
 import { hasPermission } from "@/permissions";
 import { assignStage, getAllStageCompletions } from "@/qms/api/inspections";
 import { getStageInspectionGate } from "@/qms/lib/productionGate";
@@ -121,7 +123,14 @@ import type {
   TenderRequirementCategory,
   ToolStatus,
 } from "@/types";
+import { refreshFor } from "./dataSets";
+import { resolveAttachment } from "./documentUpload";
 import { MEMORY_ACTIONS } from "./memoryTools";
+import {
+  CONFIRM_DUPLICATE,
+  OPERATION_ACTIONS,
+  duplicateGuard,
+} from "./operationsTools";
 import { ANY_USER } from "./types";
 import type {
   AgentAction,
@@ -149,6 +158,37 @@ function requiredNumber(params: Record<string, unknown>, key: string): number {
     throw new Error(`"${key}" must be a positive number.`);
   }
   return v;
+}
+
+/** Bill number, date and GST as given; nothing is filled in. */
+function billFields(p: Record<string, unknown>) {
+  const billDate = String(p.billDate ?? "").trim();
+  if (billDate && !isIsoDate(billDate))
+    throw new Error('"billDate" must be a real date, YYYY-MM-DD.');
+  const given =
+    p.gstAmount !== undefined && p.gstAmount !== null && p.gstAmount !== "";
+  const gstAmount = given ? Number(p.gstAmount) : undefined;
+  if (gstAmount !== undefined && !(gstAmount >= 0))
+    throw new Error('"gstAmount" must be zero or more.');
+  return {
+    billNumber: String(p.billNumber ?? "").trim() || undefined,
+    billDate: billDate || undefined,
+    gstAmount,
+  };
+}
+/** Suppliers restart bill numbers every financial year (April). */
+const billYear = (date?: string) =>
+  date ? Number(date.slice(0, 4)) - (Number(date.slice(5, 7)) < 4 ? 1 : 0) : 0;
+
+/** A second line as given: undefined means "not said", "" means none. */
+const givenLine = (v: unknown) =>
+  v === undefined || v === null ? undefined : String(v).trim();
+/** The grey second line: what was said, else the project's work categories. */
+function secondLine(given: unknown, projectId: unknown): string | undefined {
+  const said = givenLine(given);
+  if (said !== undefined) return said || undefined;
+  const project = useStore.getState().projects.find((p) => p.id === projectId);
+  return project ? categoryLabel(project) || undefined : undefined;
 }
 
 // ── findCustomer ──────────────────────────────────────────────────────
@@ -582,7 +622,7 @@ export const updateCustomer: AgentAction = {
 export const findProject: AgentAction = {
   name: "findProject",
   description:
-    "Search existing projects by name or project number (e.g. PROJ-2026-012), optionally scoped to a customer.",
+    "Search existing projects by name or project number (e.g. PROJ-2026-012), optionally scoped to a customer. Without a name it lists the most recently created projects.",
   permission: "projects.view",
   riskLevel: "low",
   kind: "read",
@@ -600,10 +640,10 @@ export const findProject: AgentAction = {
         description: "Optional customer id to scope the search to.",
       },
     },
-    required: ["name"],
+    required: [],
   },
   validate: (p) => ({
-    name: required(p, "name"),
+    name: String(p.name ?? "").trim(),
     customerId: (p.customerId as string) || undefined,
   }),
   execute: async ({ name, customerId }): Promise<AgentActionOutcome> => {
@@ -616,9 +656,9 @@ export const findProject: AgentAction = {
     // matched too, exact (case-insensitive) since it's a structured code,
     // not free text — a partial/substring match on it would be more
     // likely to mislead than help.
-    let matches = useStore
-      .getState()
-      .projects.filter(
+    let matches = [...useStore.getState().projects]
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .filter(
         (proj) =>
           proj.projectName.toUpperCase().includes(q) ||
           (proj.customerVisibleName ?? "").toUpperCase().includes(q) ||
@@ -626,12 +666,15 @@ export const findProject: AgentAction = {
       );
     if (customerId)
       matches = matches.filter((proj) => proj.customerId === customerId);
+    if (!q) matches = matches.slice(0, 8);
     if (matches.length === 0) {
       return { ok: false, message: `No project found matching "${name}".` };
     }
     return {
       ok: true,
-      message: `Found ${matches.length} project(s) matching "${name}".`,
+      message: q
+        ? `Found ${matches.length} project(s) matching "${name}".`
+        : `The ${matches.length} most recently created project(s).`,
       data: {
         matches: matches.map((proj) => ({
           id: proj.id,
@@ -913,7 +956,7 @@ export const createWorkCard: AgentAction = {
     const description =
       `Work assignment: ${employee.name} — ${p.task}, ${durationHours}h ` +
       `at ${piecesPerHour} pcs/hr (target ${targetQuantity} pcs)`;
-    await s.addProjectActivity(
+    const noted = await s.addProjectActivity(
       p.projectId as string,
       "note",
       description,
@@ -927,6 +970,11 @@ export const createWorkCard: AgentAction = {
         targetQuantity,
       },
     );
+    if (!noted)
+      return {
+        ok: false,
+        message: `${employee.name} is on the project team, but the work assignment itself could not be saved.`,
+      };
 
     return {
       ok: true,
@@ -1507,7 +1555,7 @@ export const createEmployeeAction: AgentAction = {
 export const recordPayment: AgentAction = {
   name: "recordPayment",
   description:
-    "Record a new payment against an invoice, optionally with evidence file(s) the user already uploaded via the Agent's file picker. Use the exact fileName/mimeType/url the user's attached-file message showed you — never invent a file that was not actually uploaded, and never invent an amount/date/reference the user has not confirmed.",
+    "Record a new payment against an invoice, optionally with evidence file(s) the user already uploaded via the Agent's file picker. Give each file's name and its attachmentId (as url) exactly as the attached-file note showed them — never invent a file that was not actually uploaded, and never invent an amount/date/reference the user has not confirmed.",
   permission: "payments.create",
   riskLevel: "high",
   kind: "write",
@@ -1515,6 +1563,7 @@ export const recordPayment: AgentAction = {
   parameters: {
     type: "object",
     properties: {
+      ...CONFIRM_DUPLICATE,
       invoiceId: {
         type: "string",
         description:
@@ -1547,7 +1596,7 @@ export const recordPayment: AgentAction = {
       filesJson: {
         type: "string",
         description:
-          'JSON array of evidence file(s) already uploaded via the file picker in THIS conversation, e.g. [{"fileName":"receipt.jpg","mimeType":"image/jpeg","url":"..."}] — reuse the exact fileName/mimeType/url already shown to you. Omit or use "[]" if no file was uploaded.',
+          'JSON array of evidence file(s) attached in THIS conversation, e.g. [{"fileName":"receipt.jpg","mimeType":"image/jpeg","url":"<attachmentId>"}] — url is the attachmentId exactly as given. Omit when there is no file.',
       },
     },
     required: ["invoiceId", "amount", "mode"],
@@ -1583,17 +1632,41 @@ export const recordPayment: AgentAction = {
       invoiceId: required(p, "invoiceId"),
       amount: requiredNumber(p, "amount"),
       mode: mode as PaymentMode,
-      paymentDate: (p.paymentDate as string) || "",
+      paymentDate: (p.paymentDate as string) || todayIST(),
       referenceNo: (p.referenceNo as string) || "",
       notes: (p.notes as string) || "",
       files,
+      confirmDuplicate: p.confirmDuplicate,
     };
   },
   execute: async (p): Promise<AgentActionOutcome> => {
     const s = useStore.getState();
     const invoice = s.invoices.find((i) => i.id === p.invoiceId);
     if (!invoice) return { ok: false, message: "Invoice not found." };
+    const same = duplicateGuard(
+      p,
+      s.payments
+        .filter(
+          (x) =>
+            x.invoiceId === p.invoiceId &&
+            x.amount === p.amount &&
+            x.paymentDate === p.paymentDate,
+        )
+        .map(() => `₹${p.amount} received on ${invoice.invNo} the same day`),
+    );
+    if (same) return same;
     const files = p.files as Array<{ name: string; type: string; url: string }>;
+    for (const f of files) {
+      const found = await resolveAttachment(f.url);
+      if (!found)
+        return {
+          ok: false,
+          message:
+            "An attached file could not be read. Ask the user to attach it again.",
+        };
+      f.url = found.url;
+      f.name ||= found.fileName;
+    }
     const result = await createPaymentRemote({
       invoiceId: p.invoiceId as string,
       amount: p.amount as number,
@@ -1671,6 +1744,7 @@ export const recordInventoryPurchase: AgentAction = {
   parameters: {
     type: "object",
     properties: {
+      ...CONFIRM_DUPLICATE,
       inventoryItemId: {
         type: "string",
         description:
@@ -1697,9 +1771,10 @@ export const recordInventoryPurchase: AgentAction = {
     inventoryItemId: required(p, "inventoryItemId"),
     quantityPurchased: requiredNumber(p, "quantityPurchased"),
     supplierName: (p.supplierName as string) || "",
-    purchaseDate: (p.purchaseDate as string) || "",
+    purchaseDate: (p.purchaseDate as string) || todayIST(),
     cost: p.cost !== undefined ? Number(p.cost) : undefined,
     unitCost: p.unitCost !== undefined ? Number(p.unitCost) : undefined,
+    confirmDuplicate: p.confirmDuplicate,
   }),
   execute: async (p): Promise<AgentActionOutcome> => {
     const s = useStore.getState();
@@ -1711,6 +1786,21 @@ export const recordInventoryPurchase: AgentAction = {
           "Inventory item not found — resolve it with searchInventoryItems first.",
       };
     }
+    const same = duplicateGuard(
+      p,
+      s.inventoryPurchases
+        .filter(
+          (x) =>
+            x.inventoryItemId === item.id &&
+            x.quantityPurchased === p.quantityPurchased &&
+            x.purchaseDate === p.purchaseDate,
+        )
+        .map(
+          () =>
+            `${p.quantityPurchased} ${item.unit} of ${item.name} bought the same day`,
+        ),
+    );
+    if (same) return same;
     const result = await createInventoryPurchaseRemote({
       inventoryItemId: p.inventoryItemId as string,
       materialName: item.name,
@@ -1753,6 +1843,7 @@ export const recordInventoryUsage: AgentAction = {
   parameters: {
     type: "object",
     properties: {
+      ...CONFIRM_DUPLICATE,
       inventoryItemId: {
         type: "string",
         description:
@@ -1779,8 +1870,9 @@ export const recordInventoryUsage: AgentAction = {
     inventoryItemId: required(p, "inventoryItemId"),
     projectId: required(p, "projectId"),
     quantityUsed: requiredNumber(p, "quantityUsed"),
-    usedDate: (p.usedDate as string) || "",
+    usedDate: (p.usedDate as string) || todayIST(),
     notes: (p.notes as string) || "",
+    confirmDuplicate: p.confirmDuplicate,
   }),
   execute: async (p): Promise<AgentActionOutcome> => {
     const s = useStore.getState();
@@ -1799,6 +1891,22 @@ export const recordInventoryUsage: AgentAction = {
         message: "Project not found — resolve it with findProject first.",
       };
     }
+    const same = duplicateGuard(
+      p,
+      s.materialUsages
+        .filter(
+          (x) =>
+            x.inventoryItemId === item.id &&
+            x.projectId === p.projectId &&
+            x.quantityUsed === p.quantityUsed &&
+            x.usedDate === p.usedDate,
+        )
+        .map(
+          () =>
+            `${p.quantityUsed} ${item.unit} of ${item.name} used on this project the same day`,
+        ),
+    );
+    if (same) return same;
     const result = await createInventoryUsageRemote({
       inventoryItemId: p.inventoryItemId as string,
       projectId: p.projectId as string,
@@ -2229,6 +2337,7 @@ export const createDeliveryChallan: AgentAction = {
       .map((e) => ({
         projectId: String(e.projectId ?? "").trim(),
         dispatchQty: Number(e.dispatchQty),
+        secondaryDesc: givenLine(e.secondaryDesc),
       }))
       .filter(
         (e) =>
@@ -2259,6 +2368,7 @@ export const createDeliveryChallan: AgentAction = {
     const projectEntries = p.projectEntries as Array<{
       projectId: string;
       dispatchQty: number;
+      secondaryDesc?: string;
     }>;
     const unresolvedProject = projectEntries.find(
       (e) => !s.projects.some((proj) => proj.id === e.projectId),
@@ -2269,11 +2379,15 @@ export const createDeliveryChallan: AgentAction = {
         message: `Project not found (id ${unresolvedProject.projectId}) — resolve it with findProject first.`,
       };
     }
+    const entries = projectEntries.map((e) => ({
+      ...e,
+      secondaryDesc: secondLine(e.secondaryDesc, e.projectId),
+    }));
     const dcNo = computeNextDcNumber(s.deliveryChallans.map((dc) => dc.dcNo));
     const result = await createDeliveryChallanRemote({
       dcNo,
       customerId: p.customerId as string,
-      projectEntries,
+      projectEntries: entries,
       dispatchDate: p.dispatchDate as string,
       receiverName: p.receiverName as string,
       status: p.status as DCStatus,
@@ -2364,7 +2478,7 @@ export const createInvoice: AgentAction = {
       lineItemsJson: {
         type: "string",
         description:
-          'Required. JSON array of {"desc","qty","rate","hsn"} — at least one entry, each qty > 0 and rate >= 0, e.g. [{"desc":"Fabrication work","qty":10,"rate":500,"hsn":"7308"}]. hsn is optional.',
+          'Required. JSON array of {"desc","qty","rate","hsn","secondaryDesc"} (hsn and secondaryDesc optional and filled from the project and settings) — at least one entry, each qty > 0 and rate >= 0, e.g. [{"desc":"Fabrication work","qty":10,"rate":500,"hsn":"7308"}]. hsn is optional.',
       },
       invoiceDate: {
         type: "string",
@@ -2420,6 +2534,7 @@ export const createInvoice: AgentAction = {
       .map((it) => ({
         desc: String(it.desc ?? "").trim(),
         hsn: String(it.hsn ?? "").trim(),
+        secondaryDesc: givenLine(it.secondaryDesc),
         qty: Number(it.qty),
         rate: Number(it.rate),
         amount: 0, // computed below, once every item has passed validation
@@ -2515,7 +2630,24 @@ export const createInvoice: AgentAction = {
       dcId = dc.id;
     }
 
-    const lineItems = p.lineItems as InvLineItem[];
+    const invoiceProject = s.projects.find((x) => x.id === projectId);
+    const lineItems = (p.lineItems as InvLineItem[]).map((it, _, all) => {
+      // the project's categories go on its own line, not on extras like transport
+      const own =
+        invoiceProject &&
+        (all.length === 1 ||
+          it.desc
+            .toLowerCase()
+            .includes(invoiceProject.projectName.toLowerCase()));
+      return {
+        ...it,
+        hsn: it.hsn || resolveHsn(invoiceProject, s.settings),
+        secondaryDesc: secondLine(
+          it.secondaryDesc,
+          own ? invoiceProject.id : undefined,
+        ),
+      };
+    });
     const subtotal = lineItems.reduce((sum, it) => sum + it.amount, 0);
     const given = [p.cgstRate, p.sgstRate, p.igstRate] as (
       | number
@@ -2703,7 +2835,7 @@ export const createQuotation: AgentAction = {
       lineItemsJson: {
         type: "string",
         description:
-          'Required. JSON array of {"desc","qty","unitPrice","hsn"} — at least one entry, each qty > 0 and unitPrice >= 0, e.g. [{"desc":"Fabrication work","qty":10,"unitPrice":500,"hsn":"7308"}]. hsn is optional.',
+          'Required. JSON array of {"desc","qty","unitPrice","hsn","secondaryDesc","projectId"} (the last three optional; with projectId the second line and HSN come from that project) — at least one entry, each qty > 0 and unitPrice >= 0, e.g. [{"desc":"Fabrication work","qty":10,"unitPrice":500,"hsn":"7308"}]. hsn is optional.',
       },
       validUntil: {
         type: "string",
@@ -2743,6 +2875,8 @@ export const createQuotation: AgentAction = {
       .map((it) => ({
         desc: String(it.desc ?? "").trim(),
         hsn: String(it.hsn ?? "").trim(),
+        secondaryDesc: givenLine(it.secondaryDesc),
+        fromProject: String(it.projectId ?? "").trim(),
         qty: Number(it.qty),
         unitPrice: Number(it.unitPrice),
         amount: 0, // computed below, once every item has passed validation
@@ -2784,7 +2918,18 @@ export const createQuotation: AgentAction = {
       };
     }
 
-    const lineItems = p.lineItems as LineItem[];
+    const lineItems = (
+      p.lineItems as Array<LineItem & { fromProject?: string }>
+    ).map(({ fromProject, ...it }) => ({
+      ...it,
+      hsn:
+        it.hsn ||
+        resolveHsn(
+          s.projects.find((x) => x.id === fromProject),
+          s.settings,
+        ),
+      secondaryDesc: secondLine(it.secondaryDesc, fromProject),
+    }));
     const subtotal = lineItems.reduce((sum, it) => sum + it.amount, 0);
     const applyGST = p.applyGST as boolean;
     const applyIGST = p.applyIGST as boolean;
@@ -3244,6 +3389,23 @@ export const createPayable: AgentAction = {
         description:
           "Optional project id (resolve via findProject first) to associate this payable with a project.",
       },
+      billNumber: {
+        type: "string",
+        description:
+          "The supplier's bill/invoice number exactly as printed. Omit if not given or not legible.",
+      },
+      billDate: { type: "string", description: "Bill date, YYYY-MM-DD." },
+      gstAmount: {
+        type: "number",
+        description:
+          "GST included in the total, as printed on the bill. Never calculate or guess it.",
+      },
+      billAttachmentId: {
+        type: "string",
+        description:
+          "attachmentId of the attached bill photo or PDF, exactly as given.",
+      },
+      ...CONFIRM_DUPLICATE,
       notes: { type: "string", description: "Notes, optional." },
     },
     required: ["vendorName", "totalAmount"],
@@ -3263,6 +3425,9 @@ export const createPayable: AgentAction = {
       dueDate: (p.dueDate as string) || "",
       projectId: (p.projectId as string) || "",
       notes: (p.notes as string) || "",
+      ...billFields(p),
+      billAttachmentId: (p.billAttachmentId as string) || "",
+      confirmDuplicate: p.confirmDuplicate,
     };
   },
   execute: async (p): Promise<AgentActionOutcome> => {
@@ -3281,7 +3446,58 @@ export const createPayable: AgentAction = {
         message: "Project not found — resolve it with findProject first.",
       };
     }
+    const vendor = (p.vendorName as string).trim().toLowerCase();
+    const sameVendor = s.payables.filter(
+      (x) => x.vendorName.trim().toLowerCase() === vendor,
+    );
+    const billNumber = p.billNumber as string | undefined;
+    const entered = billNumber
+      ? sameVendor.find(
+          (x) =>
+            x.billNumber?.trim().toLowerCase() === billNumber.toLowerCase() &&
+            billYear(x.billDate) === billYear(p.billDate as string),
+        )
+      : undefined;
+    if (entered)
+      return {
+        ok: false,
+        message: `Bill ${billNumber} from ${entered.vendorName} is already entered (₹${entered.totalAmount.toLocaleString("en-IN")}). Nothing was saved.`,
+      };
+    const same = duplicateGuard(
+      p,
+      sameVendor
+        .filter(
+          (x) =>
+            x.totalAmount === p.totalAmount &&
+            (x.billDate || x.dueDate || "") ===
+              (p.billDate || p.dueDate || "") &&
+            !(billNumber && x.billNumber),
+        )
+        .map(
+          (x) => `₹${x.totalAmount.toLocaleString("en-IN")} to ${x.vendorName}`,
+        ),
+    );
+    if (same) return same;
+    const billRef = p.billAttachmentId as string;
+    const billFile = billRef ? await resolveAttachment(billRef) : null;
+    if (billRef && !billFile)
+      return {
+        ok: false,
+        message:
+          "That attachment could not be read. Ask the user to attach it again.",
+      };
     const result = await createPayableRemote({
+      billNumber,
+      billDate: p.billDate as string | undefined,
+      gstAmount: p.gstAmount as number | undefined,
+      billFiles: billFile
+        ? [
+            {
+              name: billNumber ? `Bill ${billNumber}` : billFile.fileName,
+              url: billFile.url,
+            },
+          ]
+        : undefined,
       vendorName: p.vendorName as string,
       vendorId: vendorId || undefined,
       paymentType: p.paymentType as string,
@@ -3343,6 +3559,17 @@ export const updatePayable: AgentAction = {
         type: "string",
         description: `New payable type, optional, one of: ${PAYABLE_TYPES.join(", ")}.`,
       },
+      billNumber: {
+        type: "string",
+        description:
+          "The supplier's bill/invoice number exactly as printed. Omit if not given or not legible.",
+      },
+      billDate: { type: "string", description: "Bill date, YYYY-MM-DD." },
+      gstAmount: {
+        type: "number",
+        description:
+          "GST included in the total, as printed on the bill. Never calculate or guess it.",
+      },
       notes: {
         type: "string",
         description: "New notes, optional — replaces the existing notes.",
@@ -3355,10 +3582,13 @@ export const updatePayable: AgentAction = {
       p.totalAmount === undefined &&
       p.dueDate === undefined &&
       p.paymentType === undefined &&
-      p.notes === undefined
+      p.notes === undefined &&
+      p.billNumber === undefined &&
+      p.billDate === undefined &&
+      p.gstAmount === undefined
     ) {
       throw new Error(
-        "Specify at least one field to change (totalAmount, dueDate, paymentType, or notes).",
+        "Specify at least one field to change (totalAmount, dueDate, paymentType, notes or bill details).",
       );
     }
     if (
@@ -3378,6 +3608,7 @@ export const updatePayable: AgentAction = {
       dueDate: p.dueDate as string | undefined,
       paymentType: p.paymentType as string | undefined,
       notes: p.notes as string | undefined,
+      ...billFields(p),
     };
   },
   execute: async (p): Promise<AgentActionOutcome> => {
@@ -3406,6 +3637,9 @@ export const updatePayable: AgentAction = {
       dueDate: (p.dueDate as string | undefined) ?? current.dueDate,
       paymentType: (p.paymentType as string | undefined) ?? current.paymentType,
       notes: (p.notes as string | undefined) ?? current.notes,
+      billNumber: (p.billNumber as string | undefined) ?? current.billNumber,
+      billDate: (p.billDate as string | undefined) ?? current.billDate,
+      gstAmount: (p.gstAmount as number | undefined) ?? current.gstAmount,
     });
     if (result.status !== "success" || !result.data) {
       return {
@@ -3434,6 +3668,7 @@ export const recordPayablePayment: AgentAction = {
   parameters: {
     type: "object",
     properties: {
+      ...CONFIRM_DUPLICATE,
       payableId: {
         type: "string",
         description: "The payable id this payment is against — required.",
@@ -3471,6 +3706,7 @@ export const recordPayablePayment: AgentAction = {
       paymentDate: (p.paymentDate as string) || todayIST(),
       referenceNo: (p.referenceNo as string) || "",
       notes: (p.notes as string) || "",
+      confirmDuplicate: p.confirmDuplicate,
     };
   },
   execute: async (p): Promise<AgentActionOutcome> => {
@@ -3489,6 +3725,20 @@ export const recordPayablePayment: AgentAction = {
         message: `Amount ₹${amount.toLocaleString("en-IN")} exceeds the remaining balance of ₹${balance.toLocaleString("en-IN")}.`,
       };
     }
+    const same = duplicateGuard(
+      p,
+      s.payablePayments
+        .filter(
+          (x) =>
+            x.payableId === p.payableId &&
+            x.amount === p.amount &&
+            x.paymentDate === p.paymentDate,
+        )
+        .map(
+          () => `₹${p.amount} already paid on this payable on ${p.paymentDate}`,
+        ),
+    );
+    if (same) return same;
     const result = await createPayablePaymentRemote({
       payableId: p.payableId as string,
       amount,
@@ -4148,6 +4398,9 @@ export const createCompanyPO: AgentAction = {
         quantity: Number(it.quantity),
         unit: String(it.unit ?? "").trim() || "nos",
         rate: Number(it.rate),
+        hsn: String(it.hsn ?? "").trim() || undefined,
+        secondaryDesc: givenLine(it.secondaryDesc),
+        fromProject: String(it.projectId ?? "").trim(),
         amount: 0, // computed below, once every item has passed validation
       }))
       .filter(
@@ -4185,7 +4438,12 @@ export const createCompanyPO: AgentAction = {
       };
     }
 
-    const items = p.items as CompanyPOItem[];
+    const items = (
+      p.items as Array<CompanyPOItem & { fromProject?: string }>
+    ).map(({ fromProject, ...it }) => ({
+      ...it,
+      secondaryDesc: secondLine(it.secondaryDesc, fromProject),
+    }));
     const subtotal = items.reduce((sum, it) => sum + it.amount, 0);
     const gstPercent = p.gstPercent as number;
     const gstAmount = subtotal * (gstPercent / 100);
@@ -4261,6 +4519,7 @@ export const createExpenseFloat: AgentAction = {
   parameters: {
     type: "object",
     properties: {
+      ...CONFIRM_DUPLICATE,
       employeeId: {
         type: "string",
         description:
@@ -4291,6 +4550,7 @@ export const createExpenseFloat: AgentAction = {
     purpose: (p.purpose as string) || "",
     notes: (p.notes as string) || "",
     projectId: (p.projectId as string) || "",
+    confirmDuplicate: p.confirmDuplicate,
   }),
   execute: async (p): Promise<AgentActionOutcome> => {
     const s = useStore.getState();
@@ -4316,6 +4576,20 @@ export const createExpenseFloat: AgentAction = {
     const floatNo = computeNextFloatNumber(
       s.expenseFloats.map((f) => f.floatNo),
     );
+    const same = duplicateGuard(
+      p,
+      s.expenseFloats
+        .filter(
+          (x) =>
+            x.employeeId === p.employeeId &&
+            x.issuedAmount === p.issuedAmount &&
+            x.issuedDate === p.issuedDate,
+        )
+        .map(
+          () => `₹${p.issuedAmount} float to this employee on ${p.issuedDate}`,
+        ),
+    );
+    if (same) return same;
     const result = await createExpenseFloatRemote({
       floatNo,
       employeeId: employee.id,
@@ -4400,6 +4674,7 @@ export const createPettyExpense: AgentAction = {
   parameters: {
     type: "object",
     properties: {
+      ...CONFIRM_DUPLICATE,
       employeeId: {
         type: "string",
         description:
@@ -4459,6 +4734,7 @@ export const createPettyExpense: AgentAction = {
       projectId: (p.projectId as string) || "",
       floatId: (p.floatId as string) || "",
       notes: (p.notes as string) || "",
+      confirmDuplicate: p.confirmDuplicate,
     };
   },
   execute: async (p): Promise<AgentActionOutcome> => {
@@ -4470,6 +4746,21 @@ export const createPettyExpense: AgentAction = {
         message: "Employee not found — resolve them with findEmployee first.",
       };
     }
+    const same = duplicateGuard(
+      p,
+      s.pettyExpenses
+        .filter(
+          (e) =>
+            e.employeeId === p.employeeId &&
+            e.amount === p.amount &&
+            e.date === p.date &&
+            e.expenseType === p.expenseType,
+        )
+        .map(
+          () => `₹${p.amount} ${p.expenseType} for this employee on ${p.date}`,
+        ),
+    );
+    if (same) return same;
     let projectId: string | undefined;
     if (p.projectId) {
       const project = s.projects.find((proj) => proj.id === p.projectId);
@@ -4541,6 +4832,7 @@ export const createSalaryAdvance: AgentAction = {
   parameters: {
     type: "object",
     properties: {
+      ...CONFIRM_DUPLICATE,
       employeeId: {
         type: "string",
         description:
@@ -4571,6 +4863,7 @@ export const createSalaryAdvance: AgentAction = {
       date: (p.date as string) || todayIST(),
       reason: (p.reason as string) || "",
       signatureData,
+      confirmDuplicate: p.confirmDuplicate,
     };
   },
   execute: async (p): Promise<AgentActionOutcome> => {
@@ -4587,6 +4880,18 @@ export const createSalaryAdvance: AgentAction = {
     );
     const totalAdvanced = empAdvances.reduce((sum, a) => sum + a.amount, 0);
     const amount = p.amount as number;
+    const same = duplicateGuard(
+      p,
+      s.advanceRecords
+        .filter(
+          (x) =>
+            x.employeeId === p.employeeId &&
+            x.amount === p.amount &&
+            x.date === p.date,
+        )
+        .map(() => `₹${p.amount} advance to this employee on ${p.date}`),
+    );
+    if (same) return same;
     const result = await createAdvanceRecordRemote({
       employeeId: employee.id,
       amount,
@@ -5452,7 +5757,7 @@ export const recordEmailAlert: AgentAction = {
     "Persist one operational alert for an email you have already read and analyzed (via readEmailMessage + MATCHING/CONFLICT DETECTION). Only call this for a message that actually warrants attention — not every email needs one. If this message already has an alert (checked automatically by a unique constraint), the existing one is returned instead of a duplicate — this is what prevents repeat monitoring runs from re-notifying anyone. matchedRecordsJson must be a JSON array of {type,id,label,confidence} objects, confidence using the same four-way scale as everywhere else — never invent a record that MATCHING didn't actually verify.",
   permission: "email.view",
   riskLevel: "low",
-  kind: "read",
+  kind: "write",
   destructive: false,
   parameters: {
     type: "object",
@@ -5593,7 +5898,7 @@ export const acknowledgeEmailAlert: AgentAction = {
     "Mark an operational alert as acknowledged (a human has seen it) — a plain status toggle, no ERP or email side effect.",
   permission: "email.view",
   riskLevel: "low",
-  kind: "read",
+  kind: "write",
   destructive: false,
   parameters: {
     type: "object",
@@ -5621,7 +5926,7 @@ export const resolveEmailAlert: AgentAction = {
     "Mark an operational alert as resolved — a plain status toggle, no ERP or email side effect. Only do this when the user tells you the underlying issue is actually handled, or real ERP/email data you've checked genuinely shows it's resolved — never merely because the alert has existed for a while.",
   permission: "email.view",
   riskLevel: "low",
-  kind: "read",
+  kind: "write",
   destructive: false,
   parameters: {
     type: "object",
@@ -5645,6 +5950,7 @@ export const resolveEmailAlert: AgentAction = {
 
 export const AGENT_ACTIONS: Record<string, AgentAction> = {
   ...MEMORY_ACTIONS,
+  ...OPERATION_ACTIONS,
   findCustomer,
   createCustomer,
   updateCustomer,
@@ -5716,6 +6022,17 @@ export async function runAction(
       message: `Blocked: you don't have permission (${action.permission}) to do this.`,
     };
   }
+  // a write is always checked against a new read, never the turn's copy
+  const stale = await refreshFor(
+    actionName,
+    rawParams,
+    action.kind === "read" ? ctx.loaded : undefined,
+  );
+  if (stale)
+    return {
+      ok: false,
+      message: `I couldn't load the current ${stale}, so nothing was changed. Try again in a moment.`,
+    };
   let params: Record<string, unknown>;
   try {
     params = action.validate(rawParams);
@@ -5726,7 +6043,9 @@ export async function runAction(
     };
   }
   try {
-    return await action.execute(params, ctx);
+    const outcome = await action.execute(params, ctx);
+    if (action.kind === "write") ctx.loaded?.clear();
+    return outcome;
   } catch (err) {
     return {
       ok: false,

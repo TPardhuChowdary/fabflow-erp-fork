@@ -54,6 +54,7 @@ interface AgentChatRequest {
   system: string;
   messages: ChatMessage[];
   tools: ChatToolSchema[];
+  stream?: boolean;
 }
 
 const MAX_MESSAGES = 60; // sanity cap — a genuine conversation/tool-loop
@@ -136,17 +137,48 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ error: "Conversation is too long for one Agent turn — please start a new conversation." }, 400);
   }
 
-  const provider: ChatProvider = new OpenAIProvider(OPENAI_API_KEY, MODEL);
-  try {
-    const result = await provider.complete({ system: body.system, messages: body.messages, tools: body.tools });
-    return jsonResponse(result, 200);
-  } catch (err) {
-    // correlationId (set by the provider) lets the browser quote a reference
-    // that matches one line in this function's logs; absent for any other error.
+  // optional secret to trade answer depth for speed; unset keeps the default
+  const provider: ChatProvider = new OpenAIProvider(OPENAI_API_KEY, MODEL, Deno.env.get("OPENAI_REASONING_EFFORT") || undefined);
+  const request = { system: body.system, messages: body.messages, tools: body.tools };
+  // correlationId (set by the provider) lets the browser quote a reference
+  // that matches one line in this function's logs; absent for any other error.
+  const failure = (err: unknown) => {
     const correlationId = (err as { correlationId?: string } | null)?.correlationId;
-    return jsonResponse(
-      { error: err instanceof Error ? err.message : "The LLM request failed.", ...(correlationId ? { correlationId } : {}) },
-      502,
-    );
+    return { error: err instanceof Error ? err.message : "The LLM request failed.", ...(correlationId ? { correlationId } : {}) };
+  };
+
+  if (body.stream === true) {
+    const encoder = new TextEncoder();
+    const events = new ReadableStream({
+      async start(controller) {
+        const send = (data: unknown) => {
+          try {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
+          } catch {
+            // the browser went away
+          }
+        };
+        try {
+          send({ done: await provider.complete(request, (delta) => send({ delta })) });
+        } catch (err) {
+          send(failure(err));
+        }
+        try {
+          controller.close();
+        } catch {
+          // already closed by the browser leaving
+        }
+      },
+    });
+    return new Response(events, {
+      status: 200,
+      headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", ...CORS_HEADERS },
+    });
+  }
+
+  try {
+    return jsonResponse(await provider.complete(request), 200);
+  } catch (err) {
+    return jsonResponse(failure(err), 502);
   }
 });

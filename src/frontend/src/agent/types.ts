@@ -54,6 +54,12 @@ export interface AgentActionContext {
   allowedTools?: ReadonlySet<string>;
   /** Extra channel rules appended to the system prompt. */
   systemSuffix?: string;
+  /** The saved chat this turn belongs to, so it can be shown again later. */
+  conversationId?: string;
+  /** Given by a screen that shows the answer as it arrives; null starts it afresh. */
+  onText?: (delta: string | null) => void;
+  /** Data already re-read in this turn, shared by its read tools. */
+  loaded?: Map<string, Promise<boolean>>;
 }
 
 export interface AgentActionOutcome {

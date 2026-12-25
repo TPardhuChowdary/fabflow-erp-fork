@@ -195,6 +195,38 @@ function fromResponsesOutput(output: ResponsesOutputItem[]): ChatContentBlock[] 
   return blocks;
 }
 
+/** The final response object out of a streamed reply, passing text on as it comes. */
+async function readStream(
+  body: ReadableStream<Uint8Array>,
+  onText: (delta: string) => void,
+  // deno-lint-ignore no-explicit-any
+): Promise<any> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return null;
+    buffer = (buffer + decoder.decode(value, { stream: true })).replaceAll("\r\n", "\n");
+    const events = buffer.split("\n\n");
+    buffer = events.pop() ?? "";
+    for (const event of events) {
+      const data = event.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5)).join("");
+      // deno-lint-ignore no-explicit-any
+      let parsed: any;
+      try {
+        parsed = JSON.parse(data);
+      } catch {
+        continue;
+      }
+      if (parsed.type === "response.output_text.delta") onText(parsed.delta);
+      else if (parsed.type === "response.completed" || parsed.type === "response.incomplete") return parsed.response;
+      else if (parsed.type === "response.failed") return parsed.response;
+      else if (parsed.type === "error") return { status: "failed", error: parsed.error ?? parsed };
+    }
+  }
+}
+
 export class OpenAIProvider implements ChatProvider {
   constructor(
     private readonly apiKey: string,
@@ -203,7 +235,7 @@ export class OpenAIProvider implements ChatProvider {
     private readonly maxOutputTokens: number = 2048,
   ) {}
 
-  async complete(req: ChatRequest): Promise<ChatResponse> {
+  async complete(req: ChatRequest, onText?: (delta: string) => void): Promise<ChatResponse> {
     // DIAGNOSTIC — logs exactly one line, ONLY on failure. It carries a
     // correlation id (also returned to the browser, so an on-screen error
     // can be matched to this line), a sanitized category, the HTTP status,
@@ -252,6 +284,7 @@ export class OpenAIProvider implements ChatProvider {
       // same as the previous provider) — no need for OpenAI to retain
       // this ERP conversation server-side between calls.
       store: false,
+      ...(onText ? { stream: true } : {}),
     });
     const reqBytes = new TextEncoder().encode(body).length;
     if (body.length > MAX_REQUEST_BYTES) {
@@ -262,6 +295,8 @@ export class OpenAIProvider implements ChatProvider {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     let res: Response;
+    // deno-lint-ignore no-explicit-any
+    let parsed: any = null;
     try {
       res = await fetch(OPENAI_API_URL, {
         method: "POST",
@@ -272,6 +307,10 @@ export class OpenAIProvider implements ChatProvider {
         body,
         signal: controller.signal,
       });
+      // the time limit covers reading the answer, streamed or not
+      parsed = onText && res.ok && res.body
+        ? await readStream(res.body, onText)
+        : await res.json().catch(() => null);
     } catch (err) {
       if (err instanceof Error && err.name === "AbortError") {
         logOpenAiFailure("timeout");
@@ -283,7 +322,6 @@ export class OpenAIProvider implements ChatProvider {
       clearTimeout(timeout);
     }
 
-    const parsed = await res.json().catch(() => null);
     if (!res.ok || !parsed) {
       logOpenAiFailure(categorizeHttpStatus(res.status), res, parsed);
       throw withRef(new Error(`LLM API error: ${parsed?.error?.message ?? res.statusText}`));

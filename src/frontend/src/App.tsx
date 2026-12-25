@@ -138,6 +138,8 @@ function AppInner() {
   const [aiPending, setAiPending] = useState<{
     messages: LlmMessage[];
     pendingCalls: PendingToolCall[];
+    /** set once the proposal is kept on the server, so it can run only once */
+    waitingId?: string;
   } | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiInstruction, setAiInstruction] = useState("");

@@ -29,6 +29,10 @@ interface PayableRow {
   project_id: string | null;
   company_po_id: string | null;
   notes: string | null;
+  bill_number: string | null;
+  bill_date: string | null;
+  gst_amount: number | null;
+  bill_files: Payable["billFiles"] | null;
   created_at: string;
 }
 
@@ -44,6 +48,10 @@ function rowToPayable(row: PayableRow): Payable {
     projectId: row.project_id ?? undefined,
     companyPoId: row.company_po_id ?? undefined,
     notes: row.notes ?? undefined,
+    billNumber: row.bill_number ?? undefined,
+    billDate: row.bill_date ?? undefined,
+    gstAmount: row.gst_amount ?? undefined,
+    billFiles: row.bill_files?.length ? row.bill_files : undefined,
     createdAt: new Date(row.created_at).getTime(),
   };
 }
@@ -58,12 +66,18 @@ function toPayableFields(v: Omit<Payable, "id" | "createdAt" | "paidAmount">) {
     project_id: v.projectId || null,
     company_po_id: v.companyPoId || null,
     notes: v.notes || null,
+    bill_number: v.billNumber?.trim() || null,
+    bill_date: v.billDate || null,
+    gst_amount: v.gstAmount ?? null,
+    // left out when there is none, so an edit never clears a stored bill
+    ...(v.billFiles ? { bill_files: v.billFiles } : {}),
   };
 }
 
 const PAYABLE_COLUMNS =
   "id, vendor_name, payment_type, total_amount, paid_amount, due_date, " +
-  "vendor_id, project_id, company_po_id, notes, created_at";
+  "vendor_id, project_id, company_po_id, notes, bill_number, bill_date, " +
+  "gst_amount, bill_files, created_at";
 
 interface PayablePaymentRow {
   id: string;
@@ -100,6 +114,14 @@ const PAYABLE_PAYMENT_COLUMNS =
   "id, payable_id, amount, payment_date, mode, reference_no, notes, " +
   "attachment_ref, attachment_type, attachment_name, created_at";
 
+// the database refuses the same vendor's bill number twice in one financial year
+const friendly = (message: string) =>
+  message.includes("payables_bill_once")
+    ? "That bill number from this vendor is already entered."
+    : message.includes("payables_gst_within_total")
+      ? "GST cannot be more than the total amount."
+      : message;
+
 async function requireSession() {
   if (!isSupabaseConfigured) {
     return {
@@ -134,7 +156,7 @@ export async function createPayableRemote(
     .insert(toPayableFields(payable))
     .select(PAYABLE_COLUMNS)
     .single();
-  if (error) return { status: "error", error: error.message };
+  if (error) return { status: "error", error: friendly(error.message) };
   return {
     status: "success",
     data: rowToPayable(data as unknown as PayableRow),
@@ -185,7 +207,7 @@ export async function updatePayableRemote(
     .update(toPayableFields(payable))
     .eq("id", payable.id)
     .select(PAYABLE_COLUMNS);
-  if (error) return { status: "error", error: error.message };
+  if (error) return { status: "error", error: friendly(error.message) };
   const rows = (data as unknown as PayableRow[]) ?? [];
   if (rows.length === 0) {
     return {

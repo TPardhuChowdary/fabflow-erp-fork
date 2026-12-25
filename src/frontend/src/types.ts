@@ -710,6 +710,11 @@ export interface Payable {
   vendorId?: string;
   projectId?: string;
   notes?: string;
+  /** The supplier's own bill, as printed. */
+  billNumber?: string;
+  billDate?: string;
+  gstAmount?: number;
+  billFiles?: { name: string; url: string }[];
   createdAt: number;
   /** Optional link back to the Company Purchase Order this payable was
    * raised against. Nothing sets this today — it exists so the Ledger

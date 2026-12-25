@@ -2,7 +2,7 @@
 // decides who can read what (agent_memory / agent_turns row policies). Nothing
 // here is live business data: figures always come from tools.
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabaseClient";
-import type { LlmUsage } from "./llm/client";
+import type { LlmContentBlock, LlmUsage } from "./llm/client";
 import type { AgentChannel } from "./types";
 
 const SECRET_WORDS =
@@ -80,6 +80,8 @@ export async function logTurn(t: {
   answer: string;
   tools: string[];
   usage: LlmUsage;
+  conversationId?: string;
+  attachments?: LlmContentBlock[];
 }): Promise<void> {
   if (!isSupabaseConfigured) return;
   try {
@@ -87,8 +89,10 @@ export async function logTurn(t: {
       .from("agent_turns")
       .insert({
         channel: t.channel,
-        question: redactSecrets(t.question).slice(0, 2000),
-        answer: redactSecrets(t.answer).slice(0, 4000),
+        question: redactSecrets(t.question).slice(0, 8000),
+        answer: redactSecrets(t.answer).slice(0, 16000),
+        ...(t.conversationId ? { conversation_id: t.conversationId } : {}),
+        ...(t.attachments?.length ? { attachments: t.attachments } : {}),
         tools: t.tools,
         input_tokens: t.usage.inputTokens,
         cached_tokens: t.usage.cachedTokens,

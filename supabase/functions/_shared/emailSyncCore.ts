@@ -180,8 +180,9 @@ export async function syncOneMailbox(
     (err as { responseText?: string })?.responseText ||
     (err instanceof Error ? err.message : "Sync failed.");
 
+  let trace: string[] = [];
   const fail = async (err: unknown): Promise<never> => {
-    const message = errorText(err);
+    const message = errorText(err) + (trace.length ? ` (${trace.join(", ")})` : "");
     await serviceClient
       .from("email_sync_state")
       .update({ status: "failed", last_error: message })
@@ -201,7 +202,6 @@ export async function syncOneMailbox(
   let newMessages = 0;
   let partial = false;
   let stuck: string | null = null;
-  let trace: string[] = [];
 
   /** One folder, from its own saved position. */
   const syncFolder = async (folder: "sent" | undefined) => {

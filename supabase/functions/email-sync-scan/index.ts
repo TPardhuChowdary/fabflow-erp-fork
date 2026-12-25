@@ -133,6 +133,8 @@ async function handle(req: Request): Promise<Response> {
   );
 
   if (!emailAccountId) {
+    // ponytail: Supabase allows 30 function-to-function calls per run per minute;
+    // start them in batches once there are more than 30 mailboxes.
     const forward = new Headers({ "Content-Type": "application/json" });
     for (const name of ["authorization", "apikey", "x-sync-secret"]) {
       const value = req.headers.get(name);

@@ -198,7 +198,7 @@ export async function syncOneMailbox(
     throw new Error(message);
   };
 
-  const writeDeadline = Date.now() + SYNC_WALL_CLOCK_BUDGET_MS;
+  const startedAt = Date.now();
   let newMessages = 0;
   let partial = false;
   let stuck: string | null = null;
@@ -216,6 +216,8 @@ export async function syncOneMailbox(
       limit: Math.max(1, MAX_MESSAGES_PER_SYNC >> Math.min(priorFailures, 5)),
     });
 
+    // counted from here, so a slow listing cannot throw away what it fetched
+    const writeDeadline = Date.now() + SYNC_WALL_CLOCK_BUDGET_MS;
     let lastWritten: string | null = cursor ?? null;
     let stoppedEarly = false;
     for (const msg of result.messages) {
@@ -248,7 +250,8 @@ export async function syncOneMailbox(
   }
   // the Inbox is what matters: trouble with Sent is reported, not fatal
   let sentProblem: string | null = null;
-  if (account.provider === "imap_smtp" && Date.now() < writeDeadline) {
+  // Sent gets its turn unless the Inbox already used most of the 150 s a run may take
+  if (account.provider === "imap_smtp" && Date.now() - startedAt < 60_000) {
     try {
       await syncFolder("sent");
     } catch (err) {

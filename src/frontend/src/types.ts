@@ -768,6 +768,7 @@ export type Page =
   | "invoices"
   | "eway-bills"
   | "monthly-invoice-export"
+  | "assistant-inbox"
   | "payments"
   | "payables"
   | "customer-history"
@@ -972,6 +973,7 @@ export type EmailAlertIssueType =
   | "duplicate"
   | "unanswered"
   | "ambiguous_match"
+  | "customer_po"
   | "other";
 
 export type EmailAlertSeverity = "critical" | "high" | "medium" | "low";
@@ -984,7 +986,7 @@ export type EmailAlertConfidence =
   | "ambiguous"
   | "no_match";
 
-export type EmailAlertStatus = "new" | "acknowledged" | "resolved";
+export type EmailAlertStatus = "new" | "acknowledged" | "resolved" | "rejected";
 
 export interface EmailAlertMatchedRecord {
   type: string;

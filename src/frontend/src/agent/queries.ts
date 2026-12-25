@@ -77,6 +77,7 @@ import type {
   Invoice,
   Project,
 } from "@/types";
+import { ASSISTANT_QUERIES } from "./assistantQueries";
 import { BUSINESS_QUERIES } from "./businessQueries";
 import { refreshFor } from "./dataSets";
 import { MEMORY_QUERIES } from "./memoryTools";
@@ -3860,6 +3861,7 @@ export const QUERIES: Record<string, AgentQuery<any, any>> = {
   ...PROGRAMME_QUERIES,
   ...BUSINESS_QUERIES,
   ...MEMORY_QUERIES,
+  ...ASSISTANT_QUERIES,
   searchEmails,
   readEmailMessage,
   searchCustomers,

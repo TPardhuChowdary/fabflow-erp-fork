@@ -5,6 +5,7 @@
 // unchanged). Every real module, route, and permission check that existed
 // before this phase still exists, unchanged — only the shell around them
 // changed shape.
+import { useUnreadActions } from "@/components/assistant/useUnreadActions";
 import { MailboxNotice } from "@/components/email/MailboxNotice";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
@@ -217,6 +218,7 @@ export function Layout({
   // group/item below is still rendered and still gated by the exact same
   // canView() check as before; nothing here can grant or remove access.
   const orderedGroups = getRoleOrderedGroups(currentUser?.role, navGroups);
+  const unreadActions = useUnreadActions();
   const visibleGroups = orderedGroups.filter(isGroupVisible);
 
   // Flattened for the collapsed 56px icon-rail state, where group headers
@@ -397,6 +399,14 @@ export function Layout({
                 >
                   <item.icon className="w-3.5 h-3.5 shrink-0" />
                   <span className="truncate">{item.label}</span>
+                  {item.page === "assistant-inbox" && unreadActions > 0 && (
+                    <span
+                      className="ml-auto rounded-full bg-primary px-1.5 text-[10px] font-semibold text-primary-foreground"
+                      aria-label={`${unreadActions} unread`}
+                    >
+                      {unreadActions}
+                    </span>
+                  )}
                 </button>
               ))}
           </div>
@@ -474,6 +484,12 @@ export function Layout({
               )}
             >
               <item.icon className="w-4 h-4 shrink-0" />
+              {item.page === "assistant-inbox" && unreadActions > 0 && (
+                <span
+                  className="ml-0.5 h-1.5 w-1.5 rounded-full bg-primary"
+                  aria-label={`${unreadActions} unread`}
+                />
+              )}
             </button>
           </div>
         );
@@ -673,6 +689,22 @@ export function Layout({
           tabIndex={-1}
         >
           <MailboxNotice onOpenSettings={() => onNavigate("settings")} />
+          {unreadActions > 0 && currentPage !== "assistant-inbox" && (
+            <output className="mb-3 flex items-center gap-2 rounded-md border border-primary/40 bg-primary/10 px-3 py-2 text-sm">
+              <span className="flex-1">
+                {unreadActions === 1
+                  ? "1 new item needs your attention."
+                  : `${unreadActions} new items need your attention.`}
+              </span>
+              <button
+                type="button"
+                className="font-medium underline"
+                onClick={() => onNavigate("assistant-inbox")}
+              >
+                Open Assistant Inbox
+              </button>
+            </output>
+          )}
           {children}
         </main>
 

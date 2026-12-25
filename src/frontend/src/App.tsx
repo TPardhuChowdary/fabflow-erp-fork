@@ -19,6 +19,7 @@ import { useSupabaseHydration } from "./hooks/useSupabaseHydration";
 import { getTenderDocumentSignedUrl } from "./lib/tendersApi";
 import { AgentPage } from "./pages/AgentPage";
 import type { AiChatEntry } from "./pages/AgentPage";
+import { AssistantInbox } from "./pages/AssistantInbox";
 import { Attendance } from "./pages/Attendance";
 import { CompanyDocuments } from "./pages/CompanyDocuments";
 import CompanyPOs from "./pages/CompanyPOs";
@@ -188,6 +189,7 @@ function AppInner() {
       page !== "delivery-challans" &&
       page !== "job-cards" &&
       page !== "purchase-orders" &&
+      page !== "email-center" &&
       moduleNavContext
     ) {
       setModuleNavContext(null);
@@ -710,7 +712,25 @@ function AppInner() {
         // no navigateToRecord prop yet because it has nothing real to
         // navigate to from an email today.
         if (!canView(currentUser, "email")) return accessDenied;
-        return <EmailCenter />;
+        return <EmailCenter openMessageId={moduleNavContext?.highlightId} />;
+      case "assistant-inbox":
+        if (!canView(currentUser, "email")) return accessDenied;
+        return (
+          <AssistantInbox
+            onOpenEmail={(id) => {
+              setModuleNavContext({ highlightId: id });
+              setPage("email-center");
+            }}
+            onOpenRecord={(type, id) =>
+              navigateToRecord(
+                (type === "customer_po"
+                  ? "purchaseOrder"
+                  : type) as WorkspaceRecordType,
+                id,
+              )
+            }
+          />
+        );
       case "company-documents":
         if (!canView(currentUser, "company_documents")) return accessDenied;
         return <CompanyDocuments />;

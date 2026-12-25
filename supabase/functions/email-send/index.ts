@@ -344,7 +344,8 @@ async function handle(req: Request): Promise<Response> {
   };
 
   let sendThrew: unknown;
-  let sendResult: { providerMessageId: string } | undefined;
+  let sendResult: { providerMessageId: string; raw?: Uint8Array } | undefined;
+  const sendStarted = Date.now();
   try {
     const raced = await withTimeout(adapter.sendMessage(credentials, sendInput), SEND_TIMEOUT_MS);
     if (raced.ok) {
@@ -376,8 +377,21 @@ async function handle(req: Request): Promise<Response> {
 
   await userClient
     .from("email_outbound_sends")
-    .update({ status: "sent", provider_message_id: sendResult?.providerMessageId ?? null, sent_at: new Date().toISOString() })
+    .update({
+      status: "sent",
+      provider_message_id: sendResult?.providerMessageId ?? null,
+      sent_at: new Date().toISOString(),
+      smtp_ms: Date.now() - sendStarted,
+    })
     .eq("id", draft.id);
+
+  // The mail has gone. Filing the Sent copy can never change that or send it again.
+  if (adapter.saveSentCopy && sendResult?.raw) {
+    const sentCopy = await adapter
+      .saveSentCopy(credentials, sendResult.raw, sendResult.providerMessageId)
+      .catch((err) => `failed: ${err instanceof Error ? err.message : err}`.slice(0, 300));
+    await userClient.from("email_outbound_sends").update({ sent_copy: sentCopy }).eq("id", draft.id);
+  }
 
   return jsonResponse({ status: "sent", providerMessageId: sendResult?.providerMessageId }, 200);
 }

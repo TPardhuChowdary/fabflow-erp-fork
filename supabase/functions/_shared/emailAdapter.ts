@@ -48,6 +48,7 @@ export interface EmailAdapterMessage {
   bodyText?: string;
   bodyHtml?: string;
   sentAt?: string; // ISO timestamp
+  receivedAt?: string; // when the mail server took delivery, if it says
   isRead: boolean;
   folder: string;
   /** "out" for mail read from the Sent folder. */
@@ -160,5 +161,8 @@ export interface EmailProviderAdapter {
   sendMessage(
     creds: EmailProviderCredentials,
     message: SendMessageInput,
-  ): Promise<{ providerMessageId: string }>;
+  ): Promise<{ providerMessageId: string; raw?: Uint8Array }>;
+  /** Puts a copy of a message just sent into the mailbox's Sent folder, once.
+   *  Returns 'saved', or 'provider' when the mail service keeps its own. */
+  saveSentCopy?(creds: EmailProviderCredentials, raw: Uint8Array, messageId: string): Promise<"saved" | "provider">;
 }

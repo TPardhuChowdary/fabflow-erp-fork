@@ -6,6 +6,7 @@
 
 import type { ChatToolSchema } from "../_shared/provider.ts";
 import { CONFIDENCES, ISSUE_TYPES, SEVERITIES } from "./analysis.ts";
+import { CUSTOMER_PO_TOOLS } from "./customerPo.ts";
 
 function lookupTool(name: string, description: string): ChatToolSchema {
   return {
@@ -22,14 +23,15 @@ function lookupTool(name: string, description: string): ChatToolSchema {
 }
 
 export const MONITOR_TOOLS: ChatToolSchema[] = [
-  lookupTool("search_customers", "Search customers by name, email, or GSTIN. Read-only."),
+  lookupTool("search_customers", "Search customers by name, email, email domain, or GSTIN. Read-only."),
   lookupTool("search_vendors", "Search vendors by name or GSTIN. Read-only."),
-  lookupTool("search_projects", "Search projects by name or project number. Read-only."),
+  lookupTool("search_projects", "Search projects by name or project number, or pass a customer id to list that customer's projects. Read-only."),
   lookupTool("search_customer_pos", "Search customer purchase orders by PO number. Read-only."),
   lookupTool("search_company_pos", "Search FabFlow's own POs to vendors by CPO number or vendor name. Read-only."),
   lookupTool("search_invoices", "Search invoices by invoice number. Read-only."),
-  lookupTool("search_quotations", "Search quotations by quotation number. Read-only."),
+  lookupTool("search_quotations", "Search quotations by quotation number, or pass a customer id to list that customer's quotations. Read-only."),
   lookupTool("search_delivery_challans", "Search delivery challans by DC number. Read-only."),
+  ...CUSTOMER_PO_TOOLS,
   {
     name: "create_alert",
     description:

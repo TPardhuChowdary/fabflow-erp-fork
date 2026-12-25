@@ -323,6 +323,7 @@ async function storeMessage(
     is_automated: msg.automated ?? false,
     has_attachments: msg.attachments.length > 0,
     synced_at: new Date().toISOString(),
+    ...(msg.receivedAt ? { received_at: msg.receivedAt } : {}),
   };
   // Only send body columns we actually got: an upsert overwrites what it names,
   // and a failed re-read must not blank a body stored earlier.

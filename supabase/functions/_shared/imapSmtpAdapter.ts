@@ -280,6 +280,7 @@ async function downloadText(client: ImapFlow, uid: number, part: string): Promis
 
 interface MessageMetadata {
   uid: number;
+  internalDate?: Date | string;
   envelope: {
     from?: Array<{ address?: string; name?: string }>;
     to?: Array<{ address?: string }>;
@@ -390,6 +391,7 @@ export async function imapListMessages(
             flags: true,
             uid: true,
             bodyStructure: true,
+            internalDate: true,
             headers: ["references", "auto-submitted", "precedence", "list-unsubscribe"],
           },
           { uid: true },
@@ -402,6 +404,7 @@ export async function imapListMessages(
             envelope: msg.envelope,
             headers: msg.headers,
             flags: msg.flags,
+            internalDate: msg.internalDate,
             attachments,
             textParts: findTextParts(structure),
           });
@@ -480,6 +483,7 @@ export async function imapListMessages(
           bodyText,
           bodyHtml,
           sentAt: envelope?.date ? new Date(envelope.date).toISOString() : undefined,
+          receivedAt: rec.internalDate ? new Date(rec.internalDate).toISOString() : undefined,
           isRead: (rec.flags ?? new Set()).has("\\Seen"),
           folder: sent ? "sent" : "inbox",
           attachments: rec.attachments,
@@ -656,7 +660,7 @@ export const imapSmtpAdapter: EmailProviderAdapter = {
       ...effectiveSmtp(creds),
       auth: { user: creds.username, pass: creds.password },
     });
-    const info = await transporter.sendMail({
+    const options = {
       from: creds.username, // always the connected account's own
       // credentials — never anything caller-supplied, so From can never
       // be spoofed to a different address than the mailbox actually
@@ -674,8 +678,45 @@ export const imapSmtpAdapter: EmailProviderAdapter = {
         contentType: a.mimeType,
         content: a.content,
       })),
-    });
-    return { providerMessageId: info.messageId };
+    };
+    // Built once, so the Sent folder gets the same message and Message-ID.
+    const { default: MailComposer } = await import("npm:nodemailer@6/lib/mail-composer/index.js");
+    const mail = new MailComposer(options).compile();
+    const raw: Uint8Array = await new Promise((resolve, reject) =>
+      mail.build((err: Error | null, built: Uint8Array) => (err ? reject(err) : resolve(built)))
+    );
+    await transporter.sendMail({ envelope: mail.getEnvelope(), raw });
+    return { providerMessageId: mail.messageId(), raw };
+  },
+
+  async saveSentCopy(creds, raw, messageId) {
+    if (!isImapSmtpCreds(creds)) throw new Error("Missing IMAP connection details.");
+    // These services file every SMTP send themselves; a second copy would be a duplicate.
+    if (/(^|\.)(gmail|googlemail|office365|outlook)\.com$/i.test(creds.smtpHost)) return "provider";
+    const client = await openImapClient(creds);
+    const file = async (): Promise<"saved"> => {
+      await client.connect();
+      const path = await sentPath(client);
+      if (!path) throw new Error("This mailbox has no Sent folder.");
+      const lock = await client.getMailboxLock(path);
+      try {
+        // An earlier attempt may already have filed it.
+        const found = await client.search({ header: { "message-id": messageId } }, { uid: true });
+        if (!found || !found.length) await client.append(path, raw as unknown as Parameters<ImapFlow["append"]>[1], ["\\Seen"]);
+        return "saved";
+      } finally {
+        lock.release();
+      }
+    };
+    try {
+      return await withHardTimeout(client, new AbortController(), file(), 20_000);
+    } finally {
+      try {
+        await client.close();
+      } catch {
+        // connection already gone
+      }
+    }
   },
 };
 

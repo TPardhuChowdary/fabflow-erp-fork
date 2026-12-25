@@ -170,6 +170,7 @@ const ALERT_STATUS_LABELS: Record<EmailAlertStatus, string> = {
   new: "New",
   acknowledged: "Acknowledged",
   resolved: "Resolved",
+  rejected: "Rejected",
 };
 
 const ALERT_CONFIDENCE_LABELS: Record<string, string> = {
@@ -193,9 +194,12 @@ const ALERT_ISSUE_TYPE_LABELS: Record<string, string> = {
   ambiguous_match: "Ambiguous match",
   other: "Other",
   mailbox_connection: "Mailbox needs reconnecting",
+  customer_po: "Customer PO",
 };
 
-export function EmailCenter() {
+export function EmailCenter({
+  openMessageId,
+}: { openMessageId?: string } = {}) {
   const { currentUser } = useAuth();
   const [compose, setCompose] = useState<"reply" | "forward">();
   const [accounts, setAccounts] = useState<EmailAccount[]>([]);
@@ -407,6 +411,15 @@ export function EmailCenter() {
       );
     }
   };
+
+  // Arriving from the Assistant Inbox: show that message straight away.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once per id
+  useEffect(() => {
+    if (!openMessageId) return;
+    void getEmailMessage(openMessageId).then((r) => {
+      if (r.status === "success" && r.data) void openMessage(r.data);
+    });
+  }, [openMessageId]);
 
   const downloadAttachment = async (attachment: EmailAttachment) => {
     if (attachment.processingStatus === "pending") {

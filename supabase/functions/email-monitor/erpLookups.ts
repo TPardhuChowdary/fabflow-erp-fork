@@ -44,6 +44,8 @@ export interface LookupRecord {
 // (still separately, non-string-enforced by the .eq() filter on every
 // function below) — never escape that organization scope, since
 // organization_id is never part of this interpolated string.
+const isId = (q: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(q.trim());
+
 function like(q: string): string {
   return `%${q.replace(/[%_,()]/g, "")}%`;
 }
@@ -53,12 +55,24 @@ export async function searchCustomers(
   organizationId: string,
   query: string,
 ): Promise<LookupRecord[]> {
-  const { data } = await client
+  let { data } = await client
     .from("customers")
     .select("id, name, email, phone, gstin")
     .eq("organization_id", organizationId)
     .or(`name.ilike.${like(query)},email.ilike.${like(query)},gstin.ilike.${like(query)}`)
     .limit(MAX_RESULTS);
+  // A customer may have several saved addresses: an address or domain searches those too.
+  const needle = query.trim().toLowerCase();
+  if (!(data ?? []).length && /[@.]/.test(needle)) {
+    const all = await client
+      .from("customers")
+      .select("id, name, email, phone, gstin, primary_email, emails")
+      .eq("organization_id", organizationId)
+      .limit(1000);
+    data = (all.data ?? [])
+      .filter((r: Record<string, unknown>) => JSON.stringify([r.primary_email, r.emails]).toLowerCase().includes(needle))
+      .slice(0, MAX_RESULTS);
+  }
   return (data ?? []).map((r: Record<string, unknown>) => ({
     type: "customer",
     id: r.id as string,
@@ -96,14 +110,15 @@ export async function searchProjects(
   organizationId: string,
   query: string,
 ): Promise<LookupRecord[]> {
-  const { data } = await client
+  const base = client
     .from("projects")
     .select(
       "id, name, project_number, customer_id, ordered_quantity, produced_quantity, accepted_quantity, rejected_quantity",
     )
-    .eq("organization_id", organizationId)
-    .or(`name.ilike.${like(query)},project_number.ilike.${like(query)}`)
-    .limit(MAX_RESULTS);
+    .eq("organization_id", organizationId);
+  const { data } = await (isId(query)
+    ? base.eq("customer_id", query.trim()).limit(20)
+    : base.or(`name.ilike.${like(query)},project_number.ilike.${like(query)}`).limit(MAX_RESULTS));
   return (data ?? []).map((r: Record<string, unknown>) => ({
     type: "project",
     id: r.id as string,
@@ -204,12 +219,13 @@ export async function searchQuotations(
   organizationId: string,
   query: string,
 ): Promise<LookupRecord[]> {
-  const { data } = await client
+  const base = client
     .from("quotations")
     .select("id, qt_no, customer_id, project_id, status, total_amount, valid_until")
-    .eq("organization_id", organizationId)
-    .ilike("qt_no", like(query))
-    .limit(MAX_RESULTS);
+    .eq("organization_id", organizationId);
+  const { data } = await (isId(query)
+    ? base.eq("customer_id", query.trim()).limit(20)
+    : base.ilike("qt_no", like(query)).limit(MAX_RESULTS));
   return (data ?? []).map((r: Record<string, unknown>) => ({
     type: "quotation",
     id: r.id as string,

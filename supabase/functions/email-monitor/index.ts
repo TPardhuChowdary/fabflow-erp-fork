@@ -29,6 +29,7 @@ import { createClient } from "jsr:@supabase/supabase-js@2";
 import { OpenAIProvider } from "../_shared/openaiProvider.ts";
 import type { ChatProvider } from "../_shared/provider.ts";
 import { LOCK_LEASE_MS } from "./analysis.ts";
+import { attachmentReader } from "./attachments.ts";
 import { claimMailboxLock, processMailbox, type RunCounters } from "./runner.ts";
 
 function jsonResponse(body: unknown, status: number): Response {
@@ -84,12 +85,14 @@ async function handle(req: Request): Promise<Response> {
   // this query runs BEFORE any model call in this entire invocation.
   const { data: accounts, error: accountsError } = await serviceClient
     .from("email_accounts")
-    .select("id, organization_id")
+    .select("id, organization_id, provider")
     .eq("status", "connected");
   if (accountsError) {
     return jsonResponse({ error: `Could not list connected mailboxes: ${accountsError.message}` }, 500);
   }
 
+  // Free-tier functions stop at 150 s. What is left waits for the next run.
+  const deadline = Date.now() + 100_000;
   const results: Array<{ emailAccountId: string; status: string; counters?: RunCounters; error?: string }> = [];
 
   for (const account of accounts ?? []) {
@@ -126,7 +129,10 @@ async function handle(req: Request): Promise<Response> {
     }
 
     try {
-      const counters = await processMailbox(serviceClient, provider, account, runId);
+      const counters = await processMailbox(serviceClient, provider, account, runId, {
+        deadline,
+        attachments: attachmentReader(serviceClient, account, Deno.env.get("EMAIL_CREDENTIALS_ENCRYPTION_KEY")),
+      });
       const finishedAt = new Date().toISOString();
       const runStatus = counters.failures === 0 ? "success" : counters.analyzed > 0 ? "partial" : "failed";
       const baseUpdate = {

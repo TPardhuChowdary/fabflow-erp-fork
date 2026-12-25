@@ -23,6 +23,7 @@ import {
   FileWarning,
   FolderKanban,
   Hammer,
+  Inbox,
   LayoutDashboard,
   LibraryBig,
   ListChecks,
@@ -77,6 +78,12 @@ export const navGroups: NavGroup[] = [
         // user, since every action it can take is individually permission-
         // checked at execution time (agent/actions.ts's runAction).
         moduleKey: "__always__",
+      },
+      {
+        label: "Assistant Inbox",
+        page: "assistant-inbox",
+        icon: Inbox,
+        moduleKey: "email",
       },
       {
         label: "Email Center",

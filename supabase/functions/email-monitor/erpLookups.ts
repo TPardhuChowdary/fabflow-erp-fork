@@ -142,7 +142,7 @@ export async function searchCustomerPOs(
 ): Promise<LookupRecord[]> {
   const { data } = await client
     .from("master_pos")
-    .select("id, po_number, po_date, customer_id, quotation_id, status")
+    .select("id, po_number, customer_id, quotation_id, status")
     .eq("organization_id", organizationId)
     .ilike("po_number", like(query))
     .limit(MAX_RESULTS);
@@ -151,8 +151,8 @@ export async function searchCustomerPOs(
     id: r.id as string,
     label: r.po_number as string,
     fields: {
+      // no date here: the model copied it onto an amendment that stated none
       poNumber: r.po_number,
-      poDate: r.po_date,
       customerId: r.customer_id,
       quotationId: r.quotation_id,
       status: r.status,

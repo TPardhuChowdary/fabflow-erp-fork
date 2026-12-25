@@ -371,7 +371,8 @@ export async function recordCustomerPo(
     issue_type: "customer_po",
     severity: relation === "duplicate" ? "low" : "high",
     confidence: !po.customerId ? "no_match" : projects.length > 1 ? "ambiguous" : "possible_match",
-    due_date: po.deliveryDate,
+    // for urgency only: with dates per line, the first one is what is due
+    due_date: po.deliveryDate ?? po.items.map((i) => i.deliveryDate).filter(Boolean).sort()[0] ?? null,
     // the model usually names the order already; say it once
     summary: prefix + (po.poNumber && po.summary.includes(po.poNumber) ? po.summary : `${label}${from}. ${po.summary}`),
     matched_records: [

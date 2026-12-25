@@ -138,7 +138,15 @@ export function PoReview({
   const [deliveryDate, setDeliveryDate] = useState(po.deliveryDate ?? "");
   const [address, setAddress] = useState(po.deliveryAddress ?? "");
   const [taxInfo, setTaxInfo] = useState(po.taxInfo ?? "");
-  const [notes, setNotes] = useState(po.conditions ?? "");
+  // a PO keeps one delivery date, so dates per line are carried in its notes
+  const schedule = po.items.some(
+    (i) => i.deliveryDate && i.deliveryDate !== po.deliveryDate,
+  )
+    ? `Delivery schedule: ${po.items.map((i, n) => `line ${n + 1} ${i.deliveryDate ?? "no date"}`).join("; ")}`
+    : "";
+  const [notes, setNotes] = useState(
+    [po.conditions, schedule].filter(Boolean).join("\n"),
+  );
   const [items, setItems] = useState<Line[]>(
     po.items.length ? po.items.map(line) : [line()],
   );

@@ -86,6 +86,9 @@ Deno.test("what is not stated stays empty", () => {
   assertEquals([po.poNumber, po.poDate, po.deliveryDate, po.customerId], [null, null, null, null]);
   assertEquals([po.items[0].quantity, po.items[0].unitPrice, po.items[0].hsn], [1500, null, null]);
   assertEquals(parsePoProposal({ items: [] }), null);
+  const [line] = parsePoProposal({ summary: "s", items: [{ description: "x", quantity: null, unitPrice: 0 }] })!.items;
+  assertEquals([line.quantity, line.unitPrice], [null, null]);
+  assertEquals(["Rs", "₹", "rs.", "USD"].map((currency) => parsePoProposal({ summary: "s", currency })!.currency), ["INR", "INR", "INR", "USD"]);
 });
 
 Deno.test("a new order becomes one pending action with checked suggestions", async () => {

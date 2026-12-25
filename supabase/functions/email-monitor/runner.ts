@@ -390,6 +390,8 @@ export async function recordCustomerPo(
     },
     recommended_action: relation === "duplicate"
       ? "This order is already recorded. Link the email to it or dismiss."
+      : relation === "revision"
+      ? "This order number is already recorded. Compare the change, then keep the revised document with that PO."
       : "Check the details against the document, choose the project, then confirm.",
   });
   return error && error.code !== "23505" ? "failed" : "created";

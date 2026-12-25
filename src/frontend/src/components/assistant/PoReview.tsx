@@ -25,8 +25,9 @@ import { createProjectRemote } from "@/lib/projectsApi";
 import {
   createMasterPORemote,
   createProjectPurchaseOrderRemote,
+  updateMasterPORemote,
 } from "@/lib/purchaseOrdersApi";
-import { canCreate } from "@/permissions";
+import { canCreate, canEdit } from "@/permissions";
 import { useStore } from "@/store";
 import type {
   EmailMessage,
@@ -126,6 +127,7 @@ export function PoReview({
     quotations,
     masterPOs,
     addMasterPO,
+    updateMasterPO,
     addProject,
     updateCustomer,
     addProjectPO,
@@ -204,10 +206,32 @@ export function PoReview({
     onDone();
   }
 
+  // FabFlow cannot edit a recorded PO's items, so a revision keeps its document
+  // on that PO; a duplicate is only linked.
+  const attaching =
+    relation === "revision" && canEdit(currentUser, "purchase_orders");
+
   async function linkExisting() {
     if (!existing) return;
     setSaving(true);
     try {
+      if (attaching) {
+        const { files } = await emailFiles(email.id);
+        const added = files
+          .filter((f) => !existing.files.some((old) => old.ref === f.ref))
+          .map((f) => ({ ...f, name: `Revised ${f.name}` }));
+        if (added.length) {
+          const updated = await updateMasterPORemote({
+            ...existing,
+            files: [...existing.files, ...added],
+          });
+          if (updated.status !== "success" || !updated.data)
+            throw new Error(
+              updated.error ?? "Could not attach the revised order.",
+            );
+          updateMasterPO({ ...existing, files: updated.data.files });
+        }
+      }
       await finish(
         {
           masterPoId: existing.id,
@@ -371,38 +395,49 @@ export function PoReview({
     }
   }
 
+  if (existing) {
+    const read = po.items.map(
+      (i) => `${i.description} × ${i.quantity ?? "?"} at ${i.unitPrice ?? "?"}`,
+    );
+    const recorded = (existing.items ?? []).map(
+      (i) => `${i.description} × ${i.quantity} at ${i.unitPrice}`,
+    );
+    return (
+      <div
+        className="space-y-1.5 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm"
+        data-ocid="assistant.po_review"
+      >
+        <p>
+          {relation === "duplicate"
+            ? `PO ${existing.poNumber} is already recorded with the same items.`
+            : `This looks like a change to PO ${existing.poNumber}, which is already recorded. Its items are not changed automatically.`}
+        </p>
+        <p className="text-xs text-muted-foreground">
+          Recorded: {recorded.join("; ") || "no items"}
+        </p>
+        <p className="text-xs text-muted-foreground">
+          In this email: {read.join("; ") || "no items found"}
+          {po.deliveryDate ? `; delivery ${po.deliveryDate}` : ""}
+        </p>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={saving}
+          onClick={() => void linkExisting()}
+        >
+          {attaching
+            ? `Attach revised order to PO ${existing.poNumber}`
+            : `Link email to PO ${existing.poNumber}`}
+        </Button>
+      </div>
+    );
+  }
+
   return (
     <div
       className="space-y-3 rounded-md border border-border p-3"
       data-ocid="assistant.po_review"
     >
-      {existing && (
-        <div className="rounded-md border border-warning/40 bg-warning/10 p-2 text-sm space-y-1.5">
-          <p>
-            {relation === "duplicate"
-              ? `PO ${existing.poNumber} is already recorded with the same items.`
-              : `This looks like a change to PO ${existing.poNumber}, already recorded. Update that PO under Purchase Orders, then link this email.`}
-          </p>
-          {(existing.items ?? []).length > 0 && (
-            <p className="text-muted-foreground text-xs">
-              Recorded:{" "}
-              {existing
-                .items!.map(
-                  (i) => `${i.description} × ${i.quantity} at ${i.unitPrice}`,
-                )
-                .join("; ")}
-            </p>
-          )}
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={saving}
-            onClick={() => void linkExisting()}
-          >
-            Link email to PO {existing.poNumber}
-          </Button>
-        </div>
-      )}
       <p className="text-xs text-muted-foreground">
         Read from the email
         {action.details.attachmentsRead?.length

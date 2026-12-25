@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/render.mjs": {
+      "maxDuration": 150,
+      "includeFiles": "{fonts/**,node_modules/@sparticuz/chromium/bin/**}"
+    }
+  }
+}

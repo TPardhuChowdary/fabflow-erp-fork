@@ -28,6 +28,7 @@ async function browser() {
       `--user-data-dir=${profile}`,
       "--no-first-run",
       "--disable-gpu",
+      "--hide-scrollbars", // a Linux scrollbar would narrow long pages
       "--disable-dev-shm-usage",
       "--use-mock-keychain",
       "--password-store=basic",
@@ -120,7 +121,7 @@ export async function render({ requestId, session }) {
   }
 }
 
-const allowed = (header) => {
+export const allowed = (header) => {
   const want = Buffer.from(`Bearer ${env.PDF_RENDER_SECRET}`);
   const got = Buffer.from(header ?? "");
   return got.length === want.length && timingSafeEqual(got, want);
@@ -133,14 +134,18 @@ export const server = createServer(async (req, res) => {
   };
   if (req.method !== "POST") return reply(405, { error: "POST only" });
   if (!allowed(req.headers.authorization)) return reply(401, { error: "Not allowed" });
-  let body = "";
-  for await (const chunk of req) {
-    body += chunk;
-    if (body.length > 64_000) return reply(413, { error: "Too large" });
-  }
   let input;
   try {
-    input = JSON.parse(body);
+    // Vercel reads the request itself and leaves it on req.body
+    if (req.body !== undefined) input = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
+    else {
+      let body = "";
+      for await (const chunk of req) {
+        body += chunk;
+        if (body.length > 64_000) return reply(413, { error: "Too large" });
+      }
+      input = JSON.parse(body);
+    }
   } catch {}
   if (!UUID.test(input?.requestId ?? "") || !input?.session?.access_token) return reply(400, { error: "Bad request" });
   try {

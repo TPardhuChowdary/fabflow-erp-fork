@@ -50,6 +50,12 @@ export interface EmailAdapterMessage {
   sentAt?: string; // ISO timestamp
   isRead: boolean;
   folder: string;
+  /** "out" for mail read from the Sent folder. */
+  direction?: "in" | "out";
+  inReplyTo?: string;
+  references?: string[];
+  /** Auto-replies and bulk mail: nobody is waiting for an answer. */
+  automated?: boolean;
   attachments: Array<{
     id: string;
     filename: string;
@@ -59,6 +65,8 @@ export interface EmailAdapterMessage {
 }
 
 export interface ListMessagesOptions {
+  /** Read the Sent folder instead of the Inbox (IMAP only). */
+  folder?: "sent";
   /** Only messages sent on/after this date — used for the initial sync
    * window (30/90/180 days) and as a floor even during incremental sync. */
   since?: Date;

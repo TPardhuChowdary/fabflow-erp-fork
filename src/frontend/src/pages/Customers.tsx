@@ -489,6 +489,7 @@ export function Customers({ onViewHistory }: Props) {
               </div>
               {(
                 ((form as any).emails as Array<{
+                  name?: string;
                   email: string;
                   type: string;
                 }>) || []
@@ -510,6 +511,20 @@ export function Customers({ onViewHistory }: Props) {
                       })
                     }
                     data-ocid={`customers.form.email_address.${i + 1}`}
+                  />
+                  <input
+                    className="flex h-7 w-32 rounded-md border border-input bg-background px-2 py-1 text-xs placeholder:text-muted-foreground"
+                    placeholder="Contact name"
+                    aria-label="Contact name"
+                    value={entry.name ?? ""}
+                    onChange={(e) => {
+                      const value = e.target.value;
+                      setForm((p: any) => {
+                        const arr = [...(p.emails || [])];
+                        arr[i] = { ...arr[i], name: value };
+                        return { ...p, emails: arr };
+                      });
+                    }}
                   />
                   <select
                     className="flex h-7 rounded-md border border-input bg-background px-2 py-1 text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"

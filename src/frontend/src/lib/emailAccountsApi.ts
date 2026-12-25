@@ -307,3 +307,94 @@ export async function updateEmailAccountSettings(
   }
   return { status: "success", data: rowToEmailAccount(rows[0]) };
 }
+
+// ---- Mailbox monitoring and access -------------------------------------
+
+export interface MailboxStatus {
+  syncFrom: string;
+  lastSuccessfulSyncAt?: number;
+  lastError?: string;
+  consecutiveFailures: number;
+  pendingAnalysis: number;
+}
+
+export interface MailboxOverview {
+  isSuperAdmin: boolean;
+  status: Record<string, MailboxStatus>;
+  /** account id -> users explicitly allowed (only readable in full by a super admin) */
+  access: Record<string, string[]>;
+}
+
+export async function getMailboxOverview(): Promise<
+  WriteResult<MailboxOverview>
+> {
+  const gate = await requireSession();
+  if (!gate.ok) return gate.result;
+  const [admin, status, access] = await Promise.all([
+    gate.client.rpc("is_super_admin"),
+    gate.client.rpc("email_mailbox_status"),
+    gate.client
+      .from("email_mailbox_access")
+      .select("email_account_id, user_id")
+      .limit(1000),
+  ]);
+  const error = admin.error ?? status.error ?? access.error;
+  if (error) return { status: "error", error: error.message };
+  const overview: MailboxOverview = {
+    isSuperAdmin: admin.data === true,
+    status: {},
+    access: {},
+  };
+  for (const row of status.data ?? []) {
+    overview.status[row.email_account_id] = {
+      syncFrom: row.sync_from,
+      lastSuccessfulSyncAt: row.last_successful_sync_at
+        ? new Date(row.last_successful_sync_at).getTime()
+        : undefined,
+      lastError: row.last_error ?? undefined,
+      consecutiveFailures: row.consecutive_failures ?? 0,
+      pendingAnalysis: Number(row.pending_analysis ?? 0),
+    };
+  }
+  for (const row of access.data ?? []) {
+    const list = overview.access[row.email_account_id] ?? [];
+    overview.access[row.email_account_id] = [...list, row.user_id];
+  }
+  return { status: "success", data: overview };
+}
+
+export async function setMailboxSyncFrom(
+  accountId: string,
+  date: string,
+): Promise<WriteResult<null>> {
+  const gate = await requireSession();
+  if (!gate.ok) return gate.result;
+  const { data, error } = await gate.client
+    .from("email_accounts")
+    .update({ sync_from: date })
+    .eq("id", accountId)
+    .select("id");
+  if (error) return { status: "error", error: error.message };
+  return data?.length
+    ? { status: "success", data: null }
+    : { status: "denied", error: "You cannot change this mailbox." };
+}
+
+export async function setMailboxAccess(
+  accountId: string,
+  userId: string,
+  allowed: boolean,
+): Promise<WriteResult<null>> {
+  const gate = await requireSession();
+  if (!gate.ok) return gate.result;
+  const table = gate.client.from("email_mailbox_access");
+  const { error } = allowed
+    ? await table.insert({ email_account_id: accountId, user_id: userId })
+    : await table
+        .delete()
+        .eq("email_account_id", accountId)
+        .eq("user_id", userId);
+  return error
+    ? { status: "error", error: error.message }
+    : { status: "success", data: null };
+}

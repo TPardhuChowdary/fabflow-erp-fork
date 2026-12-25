@@ -165,7 +165,7 @@ async function handle(req: Request): Promise<Response> {
     .from("email_accounts")
     .select(
       "id, organization_id, provider, imap_host, imap_port, imap_encryption, " +
-        "smtp_host, smtp_port, smtp_encryption, imap_username, sync_window_days",
+        "smtp_host, smtp_port, smtp_encryption, imap_username, sync_from",
     )
     .eq("id", accountId)
     .maybeSingle();

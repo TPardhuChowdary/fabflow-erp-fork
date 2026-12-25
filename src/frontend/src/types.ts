@@ -26,7 +26,8 @@ export interface Customer {
   stateName?: string;
   stateCode?: string;
   additionalDetails?: Array<{ key: string; value: string }>;
-  emails?: Array<{ email: string; type: string }>;
+  /** name = the contact person at that address */
+  emails?: Array<{ email: string; type: string; name?: string }>;
   primaryEmail?: string;
   // Phase 54 (Group 2, roadmap Phase 15) — reusable saved delivery
   // addresses, same jsonb-array convention as additionalDetails/emails
@@ -743,6 +744,7 @@ export interface Vendor {
   name: string;
   phone: string;
   email?: string;
+  emails?: Array<{ email: string; type: string; name?: string }>;
   address: string;
   gstNumber?: string;
   /** Free-form field-name/value pairs, e.g. {key:"Delivery Address",
@@ -846,6 +848,9 @@ export interface EmailAccount {
 
 export interface EmailMessage {
   id: string;
+  conversationId?: string;
+  /** "out" = read from the Sent folder */
+  direction?: "in" | "out";
   emailAccountId: string;
   providerMessageId: string;
   providerThreadId?: string;
@@ -955,6 +960,7 @@ export interface EmailOutboundSend {
 // autonomous ERP mutation, an outbound email, or a permission bypass.
 
 export type EmailAlertIssueType =
+  | "mailbox_connection"
   | "delivery_delay"
   | "quantity_change"
   | "quality_rejection"
@@ -989,7 +995,8 @@ export interface EmailAlertMatchedRecord {
 
 export interface EmailOperationalAlert {
   id: string;
-  emailMessageId: string;
+  /** absent on mailbox notices, which are not about one message */
+  emailMessageId?: string;
   emailAccountId: string;
   issueType: EmailAlertIssueType;
   severity: EmailAlertSeverity;

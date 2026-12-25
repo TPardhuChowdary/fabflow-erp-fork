@@ -89,7 +89,7 @@ export interface SyncAccount {
   smtp_port: number | null;
   smtp_encryption: string | null;
   imap_username: string | null;
-  sync_window_days: number;
+  sync_from: string;
 }
 
 // Phase 9B (8J-equivalent for sync): credentials are decrypted with the
@@ -172,81 +172,94 @@ export async function syncOneMailbox(
 
   const { data: syncState } = await serviceClient
     .from("email_sync_state")
-    .select("cursor, consecutive_failures")
+    .select("cursor, sent_cursor, consecutive_failures")
     .eq("email_account_id", account.id)
     .maybeSingle();
-  // claimSyncLock already counted THIS attempt.
   const priorFailures = Math.max(0, (syncState?.consecutive_failures ?? 1) - 1);
+  const errorText = (err: unknown) =>
+    (err as { responseText?: string })?.responseText ||
+    (err instanceof Error ? err.message : "Sync failed.");
 
   const fail = async (err: unknown): Promise<never> => {
-    // ImapFlow says just "Command failed"; the server's reason is in responseText.
-    const message =
-      (err as { responseText?: string })?.responseText ||
-      (err instanceof Error ? err.message : "Sync failed.");
+    const message = errorText(err);
     await serviceClient
       .from("email_sync_state")
       .update({ status: "failed", last_error: message })
       .eq("email_account_id", account.id);
     await serviceClient
       .from("email_accounts")
-      .update({ status: "sync_failed", status_detail: message })
+      .update({
+        // a refused password is not retried: that can lock the account out
+        status: isAuthFailure(err) ? "auth_required" : "sync_failed",
+        status_detail: message,
+      })
       .eq("id", account.id);
     throw new Error(message);
   };
 
-  let result: Awaited<ReturnType<EmailProviderAdapter["listMessages"]>>;
-  try {
-    const since = syncState?.cursor
-      ? undefined
-      : new Date(Date.now() - account.sync_window_days * 24 * 60 * 60 * 1000);
-    result = await adapter.listMessages(credentials, {
-      since,
-      cursor: syncState?.cursor ?? undefined,
-      limit: Math.max(1, MAX_MESSAGES_PER_SYNC >> priorFailures),
+  const writeDeadline = Date.now() + SYNC_WALL_CLOCK_BUDGET_MS;
+  let newMessages = 0;
+  let partial = false;
+
+  /** One folder, from its own saved position. */
+  const syncFolder = async (folder: "sent" | undefined) => {
+    const column = folder === "sent" ? "sent_cursor" : "cursor";
+    const cursor: string | undefined = syncState?.[column] ?? undefined;
+    const result = await adapter.listMessages(credentials, {
+      folder,
+      since: cursor ? undefined : new Date(account.sync_from),
+      cursor,
+      limit: Math.max(1, MAX_MESSAGES_PER_SYNC >> Math.min(priorFailures, 5)),
     });
+
+    let lastWritten: string | null = cursor ?? null;
+    let stoppedEarly = false;
+    for (const msg of result.messages) {
+      if (Date.now() > writeDeadline) {
+        stoppedEarly = true;
+        break;
+      }
+      await storeMessage(serviceClient, account, msg);
+      newMessages++;
+      lastWritten = msg.providerMessageId.replace("sent:", "");
+      if (account.provider === "imap_smtp") {
+        await serviceClient
+          .from("email_sync_state")
+          .update({ [column]: lastWritten })
+          .eq("email_account_id", account.id);
+      }
+    }
+    await serviceClient
+      .from("email_sync_state")
+      .update({ [column]: stoppedEarly ? lastWritten : result.nextCursor })
+      .eq("email_account_id", account.id);
+    partial ||= stoppedEarly || Boolean(result.partial);
+  };
+
+  try {
+    await syncFolder(undefined);
   } catch (err) {
     return await fail(err);
   }
-
-  let newMessages = 0;
-  let lastWrittenCursor: string | null = syncState?.cursor ?? null;
-  const writeDeadline = Date.now() + SYNC_WALL_CLOCK_BUDGET_MS;
-  let stoppedEarly = false;
-  for (const msg of result.messages) {
-    if (Date.now() > writeDeadline) {
-      stoppedEarly = true;
-      break;
-    }
+  // the Inbox is what matters: trouble with Sent is reported, not fatal
+  let sentProblem: string | null = null;
+  if (account.provider === "imap_smtp" && Date.now() < writeDeadline) {
     try {
-      await storeMessage(serviceClient, account, msg);
+      await syncFolder("sent");
     } catch (err) {
-      // Never move the cursor past a message that was not fully recorded.
-      return await fail(err);
-    }
-    newMessages++;
-    lastWrittenCursor = msg.providerMessageId;
-    // Checkpoint, so a killed run resumes here. Only IMAP's cursor is the
-    // message id (UID); OAuth cursors are opaque and saved at the end.
-    if (account.provider === "imap_smtp") {
-      await serviceClient
-        .from("email_sync_state")
-        .update({ cursor: lastWrittenCursor })
-        .eq("email_account_id", account.id);
+      sentProblem = `Sent folder could not be read: ${errorText(err)}`;
     }
   }
 
-  const nextCursor = stoppedEarly ? lastWrittenCursor : result.nextCursor;
-  const partial = stoppedEarly || Boolean(result.partial);
-  const statusDetail = partial
-    ? `Partial sync: ${newMessages} message(s) processed so far. Next sync will continue.`
-    : null;
+  const statusDetail =
+    sentProblem ??
+    (partial ? `Partial sync: ${newMessages} message(s) processed so far. Next sync will continue.` : null);
   await serviceClient
     .from("email_sync_state")
     .update({
       status: "idle",
       last_synced_at: new Date().toISOString(),
       last_successful_sync_at: new Date().toISOString(),
-      cursor: nextCursor,
       last_error: statusDetail,
       consecutive_failures: 0,
     })
@@ -263,7 +276,14 @@ export async function syncOneMailbox(
   return { newMessages, partial };
 }
 
-// Postgres text cannot hold NUL, which real mail sometimes contains.
+export function isAuthFailure(err: unknown): boolean {
+  const e = err as { authenticationFailed?: boolean; responseText?: string; message?: string };
+  return e?.authenticationFailed === true ||
+    /authenticationfailed|authentication failed|invalid credentials|invalid login/i.test(
+      `${e?.responseText ?? ""} ${e?.message ?? ""}`,
+    );
+}
+
 const clean = (v: string | null | undefined) => v?.replaceAll("\u0000", "");
 
 /** Writes one message and lists its attachments. Throws if either is lost. */
@@ -288,6 +308,10 @@ async function storeMessage(
     sent_at: msg.sentAt ?? null,
     is_read: msg.isRead,
     folder: msg.folder,
+    direction: msg.direction ?? "in",
+    in_reply_to: clean(msg.inReplyTo) ?? null,
+    reference_ids: msg.references ?? [],
+    is_automated: msg.automated ?? false,
     has_attachments: msg.attachments.length > 0,
     synced_at: new Date().toISOString(),
   };

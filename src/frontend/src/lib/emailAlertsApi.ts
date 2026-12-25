@@ -32,7 +32,7 @@ export interface WriteResult<T> {
 
 interface EmailOperationalAlertRow {
   id: string;
-  email_message_id: string;
+  email_message_id: string | null;
   email_account_id: string;
   issue_type: EmailAlertIssueType;
   severity: EmailAlertSeverity;
@@ -51,7 +51,7 @@ interface EmailOperationalAlertRow {
 function rowToAlert(row: EmailOperationalAlertRow): EmailOperationalAlert {
   return {
     id: row.id,
-    emailMessageId: row.email_message_id,
+    emailMessageId: row.email_message_id ?? undefined,
     emailAccountId: row.email_account_id,
     issueType: row.issue_type,
     severity: row.severity,
@@ -266,4 +266,18 @@ export async function resolveEmailAlert(
     "resolved",
     "resolved_at",
   );
+}
+
+/** Open "reconnect this mailbox" notices, counted for super admins only. */
+export async function countMailboxNotices(): Promise<number> {
+  const gate = await requireSession();
+  if (!gate.ok) return 0;
+  const admin = await gate.client.rpc("is_super_admin");
+  if (admin.data !== true) return 0;
+  const { count } = await gate.client
+    .from("email_operational_alerts")
+    .select("id", { count: "exact", head: true })
+    .eq("issue_type", "mailbox_connection")
+    .neq("status", "resolved");
+  return count ?? 0;
 }

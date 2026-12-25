@@ -47,7 +47,9 @@ import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   type WriteResult as EmailWriteResult,
+  type MailboxOverview,
   disconnectEmailAccount,
+  getMailboxOverview,
   listEmailAccounts,
   syncEmailAccount,
   testEmailAccount,
@@ -100,6 +102,7 @@ import { AgentKnowledgeCard } from "../components/AgentKnowledgeCard";
 import { CompanyProfilePrintView } from "../components/CompanyProfilePrintView";
 import { ThemePreviewCard } from "../components/ThemePreviewCard";
 import { WhatsAppSettingsCard } from "../components/WhatsAppSettingsCard";
+import { MailboxControls } from "../components/email/MailboxControls";
 import {
   type MigrationItemResult,
   type MigrationReport,
@@ -1509,6 +1512,17 @@ function EmailAccountsCard() {
   const [loading, setLoading] = useState(true);
   const [connectOpen, setConnectOpen] = useState(false);
   const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [overview, setOverview] = useState<MailboxOverview | null>(null);
+  const [orgUsers, setOrgUsers] = useState<OrgUserRow[]>([]);
+
+  const refreshOverview = async () => {
+    const result = await getMailboxOverview();
+    if (result.status !== "success" || !result.data) return;
+    setOverview(result.data);
+    if (!result.data.isSuperAdmin) return;
+    const users = await listOrgUsers();
+    if (users.status === "success") setOrgUsers(users.data ?? []);
+  };
   const [settingDefaultId, setSettingDefaultId] = useState<string | null>(null);
 
   const refresh = async () => {
@@ -1517,6 +1531,7 @@ function EmailAccountsCard() {
     setLoading(false);
     if (result.status === "success") {
       setAccounts(result.data ?? []);
+      void refreshOverview();
     } else if (result.status !== "unauthenticated") {
       toast.error(result.error || "Could not load connected email accounts.");
     }
@@ -1700,6 +1715,14 @@ function EmailAccountsCard() {
                         }
                         )
                       </p>
+                    )}
+                    {overview && (
+                      <MailboxControls
+                        accountId={acct.id}
+                        overview={overview}
+                        users={orgUsers}
+                        onChanged={() => void refreshOverview()}
+                      />
                     )}
                   </div>
                   <div className="flex items-center gap-1 shrink-0">

@@ -48,6 +48,8 @@ interface EmailMessageRow {
   is_read: boolean;
   folder: string;
   has_attachments: boolean;
+  conversation_id: string;
+  direction: "in" | "out";
 }
 
 function rowToEmailMessage(row: EmailMessageRow): EmailMessage {
@@ -69,6 +71,8 @@ function rowToEmailMessage(row: EmailMessageRow): EmailMessage {
     isRead: row.is_read,
     folder: row.folder,
     hasAttachments: row.has_attachments,
+    conversationId: row.conversation_id,
+    direction: row.direction,
   };
 }
 
@@ -79,7 +83,7 @@ const EMAIL_MESSAGE_LIST_COLUMNS =
   "id, email_account_id, provider_message_id, provider_thread_id, " +
   "provider_internet_message_id, " +
   "from_address, from_name, to_addresses, cc_addresses, subject, " +
-  "snippet, sent_at, is_read, folder, has_attachments";
+  "snippet, sent_at, is_read, folder, has_attachments, conversation_id, direction";
 const EMAIL_MESSAGE_FULL_COLUMNS = `${EMAIL_MESSAGE_LIST_COLUMNS}, body_text, body_html`;
 
 interface EmailAttachmentRow {
@@ -141,6 +145,7 @@ export interface ListEmailMessagesFilter {
    * tool (a later phase) is a thin wrapper over this same function. */
   searchText?: string;
   limit?: number;
+  ids?: string[];
 }
 
 export async function listEmailMessages(
@@ -156,6 +161,7 @@ export async function listEmailMessages(
   if (filter.emailAccountId)
     query = query.eq("email_account_id", filter.emailAccountId);
   if (filter.folder) query = query.eq("folder", filter.folder);
+  if (filter.ids) query = query.in("id", filter.ids);
   if (filter.unreadOnly) query = query.eq("is_read", false);
   if (filter.hasAttachmentsOnly) query = query.eq("has_attachments", true);
   if (filter.searchText?.trim()) {
@@ -261,4 +267,124 @@ export async function getEmailAttachmentSignedUrl(
     };
   }
   return { status: "success", data: data.signedUrl };
+}
+
+// ---- Conversations and who wrote them ----------------------------------
+
+export type ConversationState =
+  | "awaiting_reply"
+  | "replied"
+  | "closed"
+  | "no_reply_needed"
+  | "sent";
+
+export interface ConversationSummary {
+  conversationId: string;
+  /** newest message received from outside, in a mailbox the caller can open */
+  latestInboundId?: string;
+  state: ConversationState;
+}
+
+export async function getConversationStates(filter: {
+  conversationIds?: string[];
+  awaitingOnly?: boolean;
+}): Promise<WriteResult<ConversationSummary[]>> {
+  const gate = await requireSession();
+  if (!gate.ok) return gate.result;
+  let query = gate.client.rpc("email_conversation_states");
+  if (filter.conversationIds) {
+    query = query.in("conversation_id", filter.conversationIds);
+  }
+  if (filter.awaitingOnly) {
+    query = query
+      .eq("state", "awaiting_reply")
+      .order("last_inbound_at", { ascending: false })
+      .limit(100);
+  }
+  const { data, error } = await query;
+  if (error) return { status: "error", error: error.message };
+  return {
+    status: "success",
+    data: (
+      (data ?? []) as Array<{
+        conversation_id: string;
+        message_id: string | null;
+        state: ConversationState;
+      }>
+    ).map((row) => ({
+      conversationId: row.conversation_id,
+      latestInboundId: row.message_id ?? undefined,
+      state: row.state,
+    })),
+  };
+}
+
+/** Marks a conversation as needing no answer, or takes the mark back. A newer
+ * incoming message reopens it by itself. */
+export async function setConversationDone(
+  conversationId: string,
+  done: boolean,
+): Promise<WriteResult<null>> {
+  const gate = await requireSession();
+  if (!gate.ok) return gate.result;
+  const table = gate.client.from("email_conversation_closures");
+  const removed = await table.delete().eq("conversation_id", conversationId);
+  if (removed.error) return { status: "error", error: removed.error.message };
+  if (!done) return { status: "success", data: null };
+  const { error } = await gate.client
+    .from("email_conversation_closures")
+    .insert({ conversation_id: conversationId });
+  return error
+    ? { status: "error", error: error.message }
+    : { status: "success", data: null };
+}
+
+export async function getConversationAddresses(
+  conversationId: string,
+): Promise<string[]> {
+  const gate = await requireSession();
+  if (!gate.ok) return [];
+  const { data } = await gate.client
+    .from("email_messages")
+    .select("from_address, to_addresses, cc_addresses")
+    .eq("conversation_id", conversationId)
+    .limit(100);
+  return (data ?? []).flatMap((m) => [
+    m.from_address as string,
+    ...((m.to_addresses as string[] | null) ?? []),
+    ...((m.cc_addresses as string[] | null) ?? []),
+  ]);
+}
+
+/** Adds one confirmed address to a customer or supplier, touching nothing else
+ * on the record. */
+export async function addPartyEmail(
+  type: "customer" | "vendor",
+  id: string,
+  entry: { email: string; type: string; name?: string },
+): Promise<WriteResult<{ email: string; type: string; name?: string }[]>> {
+  const gate = await requireSession();
+  if (!gate.ok) return gate.result;
+  const table = type === "customer" ? "customers" : "vendors";
+  const current = await gate.client
+    .from(table)
+    .select("email, emails")
+    .eq("id", id)
+    .single();
+  if (current.error) return { status: "error", error: current.error.message };
+  const existing: { email: string; type: string; name?: string }[] =
+    current.data.emails ??
+    (current.data.email
+      ? [{ email: current.data.email, type: "General" }]
+      : []);
+  const emails = [...existing, entry];
+  const { data, error } = await gate.client
+    .from(table)
+    .update({ emails })
+    .eq("id", id)
+    .select("id");
+  if (error) return { status: "error", error: error.message };
+  return data?.length
+    ? { status: "success", data: emails }
+    : { status: "denied", error: "You cannot change this record." };
 }

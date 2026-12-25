@@ -13,6 +13,10 @@
 import { useAuth } from "@/AuthContext";
 import { EmailHtmlFrame } from "@/components/EmailHtmlFrame";
 import { StatusBadge } from "@/components/StatusBadge";
+import {
+  CONVERSATION_LABELS,
+  ConversationBar,
+} from "@/components/email/ConversationBar";
 import EmailComposerDialog from "@/components/share/EmailComposerDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -36,6 +40,8 @@ import {
   resolveEmailAlert,
 } from "@/lib/emailAlertsApi";
 import {
+  type ConversationState,
+  getConversationStates,
   getEmailAttachmentSignedUrl,
   getEmailMessage,
   listEmailAttachments,
@@ -57,6 +63,7 @@ import {
   AlertTriangle,
   Check,
   CheckCheck,
+  Clock,
   CornerUpLeft,
   CornerUpRight,
   Inbox,
@@ -71,7 +78,7 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
-type FolderFilter = "all" | "unread" | "attachments";
+type FolderFilter = "all" | "awaiting" | "unread" | "attachments";
 
 const FOLDER_ITEMS: Array<{
   id: FolderFilter;
@@ -79,6 +86,7 @@ const FOLDER_ITEMS: Array<{
   icon: typeof Inbox;
 }> = [
   { id: "all", label: "All", icon: Inbox },
+  { id: "awaiting", label: "Awaiting reply", icon: Clock },
   { id: "unread", label: "Unread", icon: Mail },
   { id: "attachments", label: "Attachments", icon: Paperclip },
 ];
@@ -184,6 +192,7 @@ const ALERT_ISSUE_TYPE_LABELS: Record<string, string> = {
   unanswered: "Unanswered",
   ambiguous_match: "Ambiguous match",
   other: "Other",
+  mailbox_connection: "Mailbox needs reconnecting",
 };
 
 export function EmailCenter() {
@@ -236,6 +245,7 @@ export function EmailCenter() {
   const selectAlert = async (alert: EmailOperationalAlert) => {
     setSelectedAlert(alert);
     setAlertEmailPreview(null);
+    if (!alert.emailMessageId) return;
     const msg = await getEmailMessage(alert.emailMessageId);
     if (msg.status === "success" && msg.data) setAlertEmailPreview(msg.data);
   };
@@ -262,7 +272,13 @@ export function EmailCenter() {
 
   const loadMessages = useCallback(async () => {
     setLoadingMessages(true);
+    let ids: string[] | undefined;
+    if (folder === "awaiting") {
+      const awaiting = await getConversationStates({ awaitingOnly: true });
+      ids = (awaiting.data ?? []).flatMap((c) => c.latestInboundId ?? []);
+    }
     const result = await listEmailMessages({
+      ids,
       emailAccountId:
         selectedAccountId === "all" ? undefined : selectedAccountId,
       unreadOnly: folder === "unread",
@@ -280,6 +296,25 @@ export function EmailCenter() {
   useEffect(() => {
     void loadMessages();
   }, [loadMessages]);
+
+  const [states, setStates] = useState<Record<string, ConversationState>>({});
+  const loadStates = useCallback(async () => {
+    const conversationIds = [
+      ...new Set(messages.flatMap((m) => m.conversationId ?? [])),
+    ];
+    if (!conversationIds.length) return;
+    const result = await getConversationStates({ conversationIds });
+    if (result.status !== "success") return;
+    setStates(
+      Object.fromEntries(
+        (result.data ?? []).map((c) => [c.conversationId, c.state]),
+      ),
+    );
+  }, [messages]);
+
+  useEffect(() => {
+    void loadStates();
+  }, [loadStates]);
 
   const loadOutbound = useCallback(async () => {
     setLoadingOutbound(true);
@@ -579,6 +614,13 @@ export function EmailCenter() {
                       <p className="text-xs text-foreground/80 truncate">
                         {m.subject || "(no subject)"}
                       </p>
+                      {states[m.conversationId ?? ""] === "awaiting_reply" && (
+                        <p
+                          className={`text-[11px] ${CONVERSATION_LABELS.awaiting_reply?.className}`}
+                        >
+                          Awaiting reply
+                        </p>
+                      )}
                       <div className="flex items-center gap-1.5 mt-0.5">
                         <p className="text-xs text-muted-foreground truncate flex-1">
                           {m.snippet}
@@ -612,6 +654,12 @@ export function EmailCenter() {
                       {" → "}
                       {selectedMessage.toAddresses.join(", ")}
                     </p>
+                    <ConversationBar
+                      key={selectedMessage.id}
+                      message={selectedMessage}
+                      state={states[selectedMessage.conversationId ?? ""]}
+                      onStateChange={() => void loadStates()}
+                    />
                     {hasPermission(currentUser, "email.send") && (
                       <div className="flex gap-2 mt-2">
                         <Button

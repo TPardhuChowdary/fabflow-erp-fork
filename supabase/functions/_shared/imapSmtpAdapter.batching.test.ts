@@ -17,7 +17,7 @@
 
 import { assertEquals, assertRejects } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import type { ListMessagesOptions } from "./emailAdapter.ts";
-import { imapListMessages, withHardTimeout } from "./imapSmtpAdapter.ts";
+import { imapListMessages, readHeaders, withHardTimeout } from "./imapSmtpAdapter.ts";
 
 interface MockMessage {
   uid: number;
@@ -34,11 +34,16 @@ function makeMockClient(messages: MockMessage[]) {
   let closed = false;
   const downloads: string[] = [];
   const searches: Record<string, unknown>[] = [];
+  const opened: string[] = [];
   // deno-lint-ignore no-explicit-any
   const client: any = {
     usable: true,
     async connect() {},
-    async getMailboxLock(_box: string) {
+    async list() {
+      return [{ path: "INBOX" }, { path: "INBOX.Sent", specialUse: "\\Sent" }];
+    },
+    async getMailboxLock(box: string) {
+      opened.push(box);
       return { release() {} };
     },
     async search(criteria: Record<string, unknown>) {
@@ -73,7 +78,7 @@ function makeMockClient(messages: MockMessage[]) {
       closeCalls++;
     },
   };
-  return { client, getCloseCalls: () => closeCalls, downloads, searches };
+  return { client, opened, getCloseCalls: () => closeCalls, downloads, searches };
 }
 
 const baseOpts: ListMessagesOptions = { limit: 100 };
@@ -381,4 +386,20 @@ Deno.test("a lost connection that returns no body never stores the message or mo
   m.client.usable = false;
   m.client.download = () => Promise.resolve({});
   await assertRejects(() => imapListMessages(m.client, { limit: 25 }), Error, "was lost");
+});
+
+Deno.test("the Sent folder is read from its own position and marked outgoing", async () => {
+  const { client, opened } = makeMockClient([{ uid: 7 }]);
+  const result = await imapListMessages(client, { folder: "sent", cursor: "6" });
+  assertEquals(opened, ["INBOX.Sent"]);
+  assertEquals(result.messages.map((m) => [m.providerMessageId, m.direction, m.folder]), [["sent:7", "out", "sent"]]);
+  assertEquals(result.nextCursor, "7");
+});
+
+Deno.test("reply headers are read, and only bulk or automatic mail is marked", () => {
+  const raw = new TextEncoder().encode("References: <a@x>\r\n <b@y>\r\nAuto-Submitted: no\r\n");
+  assertEquals(readHeaders(raw, "<b@y>"), { inReplyTo: "<b@y>", references: ["<a@x>", "<b@y>"], automated: false });
+  for (const line of ["Auto-Submitted: auto-replied", "Precedence: bulk", "List-Unsubscribe: <mailto:x@y>"]) {
+    assertEquals(readHeaders(new TextEncoder().encode(line), undefined).automated, true);
+  }
 });

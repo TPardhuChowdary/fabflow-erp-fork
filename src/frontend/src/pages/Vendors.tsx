@@ -22,6 +22,7 @@ import { ShieldOff } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { useAuth } from "../AuthContext";
+import { type EmailEntry, EmailList } from "../components/EmailList";
 import {
   createVendorRemote,
   deleteVendorRemote,
@@ -69,12 +70,20 @@ function getPayableStatus(
   return "Pending";
 }
 
+const emailFields = (list: EmailEntry[]) => {
+  const emails = list
+    .map((e) => ({ ...e, email: e.email.trim() }))
+    .filter((e) => e.email);
+  return { emails, email: emails[0]?.email };
+};
+
 const emptyForm = {
   name: "",
   phone: "",
   address: "",
   gstNumber: "",
   additionalDetails: [] as Array<{ key: string; value: string }>,
+  emails: [] as EmailEntry[],
 };
 
 export function Vendors({
@@ -131,6 +140,9 @@ export function Vendors({
       address: v.address,
       gstNumber: v.gstNumber ?? "",
       additionalDetails: v.additionalDetails ?? [],
+      // the older single address is shown as the first entry
+      emails:
+        v.emails ?? (v.email ? [{ email: v.email, type: "General" }] : []),
     });
   };
 
@@ -158,6 +170,7 @@ export function Vendors({
         address: form.address.trim(),
         gstNumber: form.gstNumber.trim() || undefined,
         additionalDetails: form.additionalDetails,
+        ...emailFields(form.emails),
       });
       if (result.status === "unauthenticated") {
         toast.error("Not signed in to the server - vendor was not saved");
@@ -195,6 +208,7 @@ export function Vendors({
         address: form.address.trim(),
         gstNumber: form.gstNumber.trim() || undefined,
         additionalDetails: form.additionalDetails,
+        ...emailFields(form.emails),
       });
       if (result.status === "unauthenticated") {
         toast.error("Not signed in to the server - vendor was not updated");
@@ -801,6 +815,10 @@ export function Vendors({
             }}
           >
             {vendorFormFields}
+            <EmailList
+              value={form.emails}
+              onChange={(emails) => setForm((f) => ({ ...f, emails }))}
+            />
             {vendorAdditionalDetails}
             <DialogFooter className="flex justify-end gap-2 mt-4 min-h-[52px] items-center">
               <Button
@@ -843,6 +861,10 @@ export function Vendors({
             }}
           >
             {vendorFormFields}
+            <EmailList
+              value={form.emails}
+              onChange={(emails) => setForm((f) => ({ ...f, emails }))}
+            />
             {vendorAdditionalDetails}
             <DialogFooter className="flex justify-end gap-2 mt-4 min-h-[52px] items-center">
               <Button

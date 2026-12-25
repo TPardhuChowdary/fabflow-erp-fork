@@ -1,5 +1,5 @@
-// Phase 9B — the dedicated, unattended sync Edge Function. Each run syncs ONE
-// mailbox (the one waiting longest): several in one worker exceeded the
+// Phase 9B — the dedicated, unattended sync Edge Function. The scheduled call
+// starts one call per due mailbox: several in one worker exceeded the
 // platform's resource limit and the whole run was killed.
 // Same architecture as email-monitor (Phase 8), and deliberately
 // independent of it — this function never calls email-monitor and vice
@@ -12,7 +12,7 @@
 //     -> this function (service-role, no user session, no LLM at all)
 //     -> recover runs that were killed mid-sync
 //     -> trusted mailbox discovery (email_accounts, every organization),
-//        then pickNextMailbox
+//        then dueMailboxes, one request to this function for each
 //     -> scanMailboxes (_shared/emailSyncLock.ts) — the same loop shape
 //        as email-monitor's own: ensure state row -> claim lock -> per
 //        mailbox try/catch/isolate -> release lock, plus the overall
@@ -34,7 +34,7 @@ import {
   syncOneMailbox,
 } from "../_shared/emailSyncCore.ts";
 import { recoverStaleSyncs, scanMailboxes } from "../_shared/emailSyncLock.ts";
-import { pickNextMailbox } from "../_shared/syncRetry.ts";
+import { dueMailboxes } from "../_shared/syncRetry.ts";
 
 function jsonResponse(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -99,25 +99,25 @@ async function handle(req: Request): Promise<Response> {
   }
 
   const serviceClient = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
-
-  const recovered = await recoverStaleSyncs(serviceClient);
-
-  // Trusted mailbox discovery — every organization's mailboxes, from this
-  // function's own query; no org filter, no caller input.
-  const { data: accounts, error: accountsError } = await serviceClient
+  // The scheduled call names no mailbox: it starts one call per mailbox that is
+  // due, so each gets its own resource limits however many there are.
+  const { emailAccountId } = await req.json().catch(() => ({}));
+  const recovered = emailAccountId ? 0 : await recoverStaleSyncs(serviceClient);
+  let query = serviceClient
     .from("email_accounts")
     .select(
       "id, organization_id, provider, status, imap_host, imap_port, imap_encryption, " +
-        "smtp_host, smtp_port, smtp_encryption, imap_username, sync_window_days",
+        "smtp_host, smtp_port, smtp_encryption, imap_username, sync_from",
     )
     .in("status", ["connected", "sync_failed"]);
+  if (emailAccountId) query = query.eq("id", emailAccountId);
+  const { data: accounts, error: accountsError } = await query;
   if (accountsError) {
     return jsonResponse(
       { error: `Could not list connected mailboxes: ${accountsError.message}` },
       500,
     );
   }
-  // deno-lint-ignore no-explicit-any
   const rows = (accounts ?? []) as any[];
   const { data: states, error: statesError } = await serviceClient
     .from("email_sync_state")
@@ -126,15 +126,33 @@ async function handle(req: Request): Promise<Response> {
   if (statesError) {
     return jsonResponse({ error: `Could not read sync state: ${statesError.message}` }, 500);
   }
-  const next = pickNextMailbox(
+  const due = dueMailboxes(
     rows,
     new Map((states ?? []).map((s) => [s.email_account_id as string, s])),
     Date.now(),
   );
 
+  if (!emailAccountId) {
+    const forward = new Headers({ "Content-Type": "application/json" });
+    for (const name of ["authorization", "apikey", "x-sync-secret"]) {
+      const value = req.headers.get(name);
+      if (value) forward.set(name, value);
+    }
+    const results = await Promise.allSettled(due.map(async (account) => {
+      const res = await fetch(`${SUPABASE_URL}/functions/v1/email-sync-scan`, {
+        method: "POST",
+        headers: forward,
+        body: JSON.stringify({ emailAccountId: account.id }),
+      });
+      if (!res.ok) throw new Error(`${res.status}`);
+    }));
+    const failed = results.filter((r) => r.status === "rejected").length;
+    return jsonResponse({ started: due.length, failed, recovered }, 200);
+  }
+
   const summary = await scanMailboxes(
     serviceClient,
-    next ? [next] : [],
+    due,
     OVERALL_BUDGET_MS,
     async (account) => {
       const credResult = await decryptAccountCredentials(

@@ -39,6 +39,7 @@ interface VendorRow {
   name: string;
   phone: string | null;
   email: string | null;
+  emails: Vendor["emails"] | null;
   address: string | null;
   gstin: string | null;
   additional_details: Array<{ key: string; value: string }> | null;
@@ -51,6 +52,7 @@ function rowToVendor(row: VendorRow): Vendor {
     name: row.name,
     phone: row.phone ?? "",
     email: row.email ?? undefined,
+    emails: row.emails ?? undefined,
     address: row.address ?? "",
     gstNumber: row.gstin ?? undefined,
     additionalDetails: row.additional_details ?? undefined,
@@ -65,6 +67,7 @@ function toVendorFields(v: Omit<Vendor, "id" | "createdAt">) {
     name: normalizeBusinessName(v.name),
     phone: v.phone || null,
     email: v.email || null,
+    emails: v.emails ?? null,
     address: v.address || null,
     gstin: v.gstNumber ?? null,
     additional_details: v.additionalDetails ?? null,
@@ -72,7 +75,7 @@ function toVendorFields(v: Omit<Vendor, "id" | "createdAt">) {
 }
 
 const SELECT_COLUMNS =
-  "id, name, phone, email, address, gstin, additional_details, created_at";
+  "id, name, phone, email, emails, address, gstin, additional_details, created_at";
 
 async function requireSession() {
   if (!isSupabaseConfigured) {

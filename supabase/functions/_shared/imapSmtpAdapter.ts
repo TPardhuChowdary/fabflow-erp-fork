@@ -287,7 +287,9 @@ interface MessageMetadata {
     subject?: string;
     date?: string | Date;
     messageId?: string;
+    inReplyTo?: string;
   } | undefined;
+  headers?: Uint8Array;
   flags: Set<string> | undefined;
   attachments: EmailAdapterMessage["attachments"];
   textParts: { plain?: string; html?: string };
@@ -317,6 +319,28 @@ function walkAttachments(
 // Pass 1 lists metadata for the oldest `limit` new messages; pass 2 downloads
 // their text parts one message at a time (a second command cannot run while a
 // FETCH stream is still being read, hence two passes).
+/** The mailbox's own Sent folder, however the server names it. */
+async function sentPath(client: ImapFlow): Promise<string | undefined> {
+  const boxes = await client.list();
+  return (boxes.find((b) => b.specialUse === "\\Sent") ??
+    boxes.find((b) => /^(inbox[./])?sent( items| mail| messages)?$/i.test(b.path)))?.path;
+}
+
+/** Reply and bulk-mail headers, from the few header lines fetched. */
+export function readHeaders(raw: Uint8Array | undefined, inReplyTo: string | undefined) {
+  const text = raw ? new TextDecoder().decode(raw).replace(/\r?\n[ \t]+/g, " ") : "";
+  const header = (name: string) => text.match(new RegExp(`^${name}:(.*)$`, "im"))?.[1]?.trim() ?? "";
+  const ids = (value: string) => value.match(/<[^<>\s]+>/g) ?? [];
+  const auto = header("auto-submitted");
+  return {
+    inReplyTo: ids(inReplyTo ?? "")[0],
+    references: ids(header("references")).slice(-50),
+    automated: (auto !== "" && !/^no\b/i.test(auto)) ||
+      /bulk|junk|list/i.test(header("precedence")) ||
+      header("list-unsubscribe") !== "",
+  };
+}
+
 export async function imapListMessages(
   client: ImapFlow,
   opts: ListMessagesOptions,
@@ -329,7 +353,10 @@ export async function imapListMessages(
 ): Promise<ListMessagesResult> {
   try {
     await client.connect();
-    const lock = await client.getMailboxLock("INBOX");
+    const sent = opts.folder === "sent";
+    const path = sent ? await sentPath(client) : "INBOX";
+    if (!path) return { messages: [], nextCursor: opts.cursor ?? null, partial: false };
+    const lock = await client.getMailboxLock(path);
     try {
       // cursor is the last processed UID (UIDs only ever increase); with no
       // cursor yet, search by date. SEARCH first so only this batch's metadata
@@ -352,7 +379,13 @@ export async function imapListMessages(
       if (batch.length) {
         for await (const msg of client.fetch(
           batch.join(","),
-          { envelope: true, flags: true, uid: true, bodyStructure: true },
+          {
+            envelope: true,
+            flags: true,
+            uid: true,
+            bodyStructure: true,
+            headers: ["references", "auto-submitted", "precedence", "list-unsubscribe"],
+          },
           { uid: true },
         )) {
           const structure = msg.bodyStructure as unknown as BodyNode | undefined;
@@ -361,6 +394,7 @@ export async function imapListMessages(
           metadata.push({
             uid: msg.uid,
             envelope: msg.envelope,
+            headers: msg.headers,
             flags: msg.flags,
             attachments,
             textParts: findTextParts(structure),
@@ -414,7 +448,10 @@ export async function imapListMessages(
 
         const envelope = rec.envelope;
         messages.push({
-          providerMessageId: String(rec.uid),
+          // UIDs repeat between folders
+          providerMessageId: sent ? `sent:${rec.uid}` : String(rec.uid),
+          ...readHeaders(rec.headers, envelope?.inReplyTo),
+          direction: sent ? "out" : "in",
           providerThreadId: undefined, // see capabilities.threads note
           // Phase 5 Email Operations — ENVELOPE's messageId is the real
           // RFC822 Message-ID header, a standard part of the IMAP
@@ -436,7 +473,7 @@ export async function imapListMessages(
           bodyHtml,
           sentAt: envelope?.date ? new Date(envelope.date).toISOString() : undefined,
           isRead: (rec.flags ?? new Set()).has("\\Seen"),
-          folder: "inbox",
+          folder: sent ? "sent" : "inbox",
           attachments: rec.attachments,
         });
       }
@@ -446,7 +483,7 @@ export async function imapListMessages(
         throw new Error("The connection to the mail server was lost.");
       }
 
-      const last = messages.at(-1)?.providerMessageId;
+      const last = messages.at(-1)?.providerMessageId.replace("sent:", "");
       return {
         messages,
         nextCursor: last ?? opts.cursor ?? null,
@@ -560,9 +597,12 @@ export const imapSmtpAdapter: EmailProviderAdapter = {
     const doDownload = async (): Promise<Uint8Array> => {
       try {
         await client.connect();
-        const lock = await client.getMailboxLock("INBOX");
+        const sent = providerMessageId.startsWith("sent:");
+        const path = sent ? await sentPath(client) : "INBOX";
+        if (!path) throw new Error("The Sent folder was not found.");
+        const lock = await client.getMailboxLock(path);
         try {
-          const uid = Number(providerMessageId);
+          const uid = Number(providerMessageId.replace("sent:", ""));
           const download = await client.download(uid, attachmentId, { uid: true });
           const chunks: Uint8Array[] = [];
           let total = 0;

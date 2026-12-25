@@ -5,6 +5,7 @@
 // unchanged). Every real module, route, and permission check that existed
 // before this phase still exists, unchanged — only the shell around them
 // changed shape.
+import { MailboxNotice } from "@/components/email/MailboxNotice";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
@@ -671,6 +672,7 @@ export function Layout({
           className="flex-1 overflow-y-auto p-4 md:p-6"
           tabIndex={-1}
         >
+          <MailboxNotice onOpenSettings={() => onNavigate("settings")} />
           {children}
         </main>
 

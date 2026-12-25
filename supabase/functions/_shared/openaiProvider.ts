@@ -233,6 +233,7 @@ export class OpenAIProvider implements ChatProvider {
     private readonly model: string = DEFAULT_MODEL,
     private readonly reasoningEffort: string = DEFAULT_REASONING_EFFORT,
     private readonly maxOutputTokens: number = 2048,
+    private readonly timeoutMs: number = REQUEST_TIMEOUT_MS,
   ) {}
 
   async complete(req: ChatRequest, onText?: (delta: string) => void): Promise<ChatResponse> {
@@ -293,7 +294,7 @@ export class OpenAIProvider implements ChatProvider {
     }
 
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
     let res: Response;
     // deno-lint-ignore no-explicit-any
     let parsed: any = null;

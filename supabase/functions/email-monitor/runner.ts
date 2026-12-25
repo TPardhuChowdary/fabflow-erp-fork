@@ -274,8 +274,26 @@ export async function processMailbox(
       // An unreachable AI service costs nothing and is retried. A bad answer,
       // or a request that fails with files attached, is tried three times.
       if (!result.transient || opened) {
-        await serviceClient.from("email_messages")
-          .update({ analysis_attempts: (full.analysis_attempts ?? 0) + 1 }).eq("id", full.id);
+        const attempts = (full.analysis_attempts ?? 0) + 1;
+        // the third try is the last: never drop an email without telling anyone
+        if (attempts === 3) {
+          const { error } = await serviceClient.from("email_operational_alerts").insert({
+            organization_id: account.organization_id,
+            email_message_id: full.id,
+            email_account_id: account.id,
+            created_by: null,
+            issue_type: "other",
+            severity: "medium",
+            confidence: "no_match",
+            summary: `Could not read this email automatically: ${full.subject || "(no subject)"}`,
+            matched_records: [],
+            details: {},
+            recommended_action: "Open the email and its attachments. It may be a purchase order.",
+          });
+          if (error && error.code !== "23505") continue; // try again next run
+          counters.alertsCreated++;
+        }
+        await serviceClient.from("email_messages").update({ analysis_attempts: attempts }).eq("id", full.id);
       }
       continue; // leave unmarked -> naturally retried next run
     }

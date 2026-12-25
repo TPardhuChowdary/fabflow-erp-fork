@@ -77,7 +77,8 @@ async function handle(req: Request): Promise<Response> {
   }
 
   const serviceClient = createClient(SUPABASE_URL, SERVICE_ROLE_KEY);
-  const provider: ChatProvider = new OpenAIProvider(OPENAI_API_KEY, OPENAI_MODEL);
+  // nobody is waiting here, and a long order's lines must fit in the reply
+  const provider: ChatProvider = new OpenAIProvider(OPENAI_API_KEY, OPENAI_MODEL, undefined, 8000, 60_000);
 
   // Trusted mailbox discovery (8D) — this list comes ONLY from the
   // database, scoped ONLY by connection status; nothing about which
@@ -92,7 +93,7 @@ async function handle(req: Request): Promise<Response> {
   }
 
   // Free-tier functions stop at 150 s. What is left waits for the next run.
-  const deadline = Date.now() + 100_000;
+  const deadline = Date.now() + 80_000; // leaves room for a slow message inside the platform's 150 s
   const results: Array<{ emailAccountId: string; status: string; counters?: RunCounters; error?: string }> = [];
 
   for (const account of accounts ?? []) {

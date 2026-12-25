@@ -138,6 +138,13 @@ Deno.test("an unreachable AI service is retried; an unusable answer is counted",
   assertEquals(client.tables.email_messages[0].analysis_attempts, 1);
 });
 
+Deno.test("an email the model cannot read is handed to a person on the third try", async () => {
+  const client = world([mail(1)]);
+  for (let i = 0; i < 3; i++) await run(client, model([{}]));
+  assertEquals(client.tables.email_operational_alerts.map((a: Row) => [a.issue_type, a.severity]), [["other", "medium"]]);
+  assertEquals(client.tables.email_messages[0].analysis_attempts, 3);
+});
+
 Deno.test("nothing new is started after the time budget", async () => {
   const client = world([mail(1)]);
   await processMailbox(client, model([order(1)]) as never, account, "r", { deadline: Date.now() - 1 });

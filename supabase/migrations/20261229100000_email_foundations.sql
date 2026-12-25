@@ -93,9 +93,8 @@ alter policy email_monitor_considered_select on public.email_monitor_considered
 alter table public.email_accounts
   add column sync_from date not null default (current_date - 30),
   add column analyze_from timestamptz not null default now();
--- mail that arrived while a mailbox was stopped is still new
-update public.email_accounts a set analyze_from = s.last_successful_sync_at
-  from public.email_sync_state s where s.email_account_id = a.id and s.last_successful_sync_at is not null;
+-- the default also applies to existing mailboxes: everything sent before this
+-- migration is history and is never analysed
 
 alter table public.email_sync_state add column sent_cursor text;
 

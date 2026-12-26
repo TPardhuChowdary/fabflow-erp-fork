@@ -1,3 +1,4 @@
+import { ProjectCorrespondence } from "@/components/assistant/ProjectCorrespondence";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -664,6 +665,8 @@ export function ProjectDocumentsTab({
           onDownload={(f) => downloadAttachment(f.fileData, f.fileName)}
         />
       )}
+
+      <ProjectCorrespondence projectId={projectId} />
     </div>
   );
 }

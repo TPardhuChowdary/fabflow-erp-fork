@@ -84,10 +84,14 @@ async function handle(req: Request): Promise<Response> {
   // database, scoped ONLY by connection status; nothing about which
   // mailboxes get processed is ever influenced by model output, because
   // this query runs BEFORE any model call in this entire invocation.
-  const { data: accounts, error: accountsError } = await serviceClient
+  // The sync asks for one mailbox when it brought new mail; the schedule asks for all.
+  const { emailAccountId } = await req.json().catch(() => ({}));
+  let mailboxes = serviceClient
     .from("email_accounts")
     .select("id, organization_id, provider")
     .eq("status", "connected");
+  if (typeof emailAccountId === "string") mailboxes = mailboxes.eq("id", emailAccountId);
+  const { data: accounts, error: accountsError } = await mailboxes;
   if (accountsError) {
     return jsonResponse({ error: `Could not list connected mailboxes: ${accountsError.message}` }, 500);
   }

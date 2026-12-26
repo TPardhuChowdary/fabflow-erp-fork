@@ -154,6 +154,8 @@ interface Props {
   onClose: () => void;
   /** Reply to / forward this message (Email Center) instead of searching for one. */
   initialSource?: EmailMessage;
+  /** A suggested draft for the person to edit; nothing is sent until they send it. */
+  initialDraft?: { to?: string[]; subject?: string; body: string };
 }
 
 export default function EmailComposerDialog({
@@ -162,6 +164,7 @@ export default function EmailComposerDialog({
   mode,
   onClose,
   initialSource,
+  initialDraft,
 }: Props) {
   const settingsStore = useStore((s) => s.settings) as unknown as Record<
     string,
@@ -242,6 +245,12 @@ export default function EmailComposerDialog({
   // sensible first draft for a NEW email about the document(s)
   useEffect(() => {
     if (mode !== "new") return;
+    if (initialDraft) {
+      setSubject(initialDraft.subject ?? "");
+      setBody(initialDraft.body);
+      setTo(initialDraft.to ?? []);
+      return;
+    }
     const what = docs.length === 1 ? first.title : `${docs.length} documents`;
     setSubject(`${what}${company ? ` – ${company}` : ""}`);
     setBody(
@@ -250,7 +259,8 @@ export default function EmailComposerDialog({
     setTo((cur) =>
       cur.length || !suggestions[0] ? cur : [suggestions[0].email],
     );
-  }, [mode, docs, first, company, customerName, suggestions]);
+    // docs/suggestions are stable for a draft, which is applied as written
+  }, [mode, docs, first, company, customerName, suggestions, initialDraft]);
 
   // reply / forward: search the synced mailbox
   useEffect(() => {
@@ -271,7 +281,7 @@ export default function EmailComposerDialog({
       setSubject(/^re:/i.test(subj) ? subj : `Re: ${subj}`);
       setTo([m.fromAddress]);
       setBody(
-        `\n\nOn ${m.sentAt ? new Date(m.sentAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : ""}, ${m.fromName ?? m.fromAddress} wrote:\n${(
+        `${initialDraft?.body ?? ""}\n\nOn ${m.sentAt ? new Date(m.sentAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }) : ""}, ${m.fromName ?? m.fromAddress} wrote:\n${(
           m.bodyText ??
           m.snippet ??
           ""

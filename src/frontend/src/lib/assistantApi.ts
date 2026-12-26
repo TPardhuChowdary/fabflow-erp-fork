@@ -184,7 +184,17 @@ export async function listAssignees(
 export async function linkEmail(
   emailMessageId: string,
   links: Array<{
-    type: "project" | "customer_po" | "quotation" | "customer";
+    type:
+      | "project"
+      | "customer_po"
+      | "quotation"
+      | "customer"
+      | "vendor"
+      | "invoice"
+      | "payable"
+      | "company_po"
+      | "delivery_challan"
+      | "drawing";
     id: string;
   }>,
 ): Promise<void> {

@@ -2,8 +2,11 @@
 
 import { useAuth } from "@/AuthContext";
 import { EmailHtmlFrame } from "@/components/EmailHtmlFrame";
+import { Briefing } from "@/components/assistant/Briefing";
+import { ItemReview } from "@/components/assistant/ItemReview";
 import { PoReview } from "@/components/assistant/PoReview";
 import { ConversationBar } from "@/components/email/ConversationBar";
+import EmailComposerDialog from "@/components/share/EmailComposerDialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -18,6 +21,12 @@ import {
   messageTiming,
   updateAction,
 } from "@/lib/assistantApi";
+import {
+  KIND_LABEL,
+  type QuotationPrefill,
+  STAGE_LABEL,
+  listStages,
+} from "@/lib/assistantWorkflows";
 import { todayIST } from "@/lib/businessDate";
 import { fetchEmailAttachment } from "@/lib/emailAccountsApi";
 import {
@@ -31,6 +40,9 @@ import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 
 const SELECT = "h-8 rounded-md border border-input bg-background px-2 text-sm";
+// stable references: the composer re-applies its first draft when these change
+const NO_DOCS: never[] = [];
+const NO_FILES: Record<string, never> = {};
 const TABS: Array<{ id: ActionTab; label: string }> = [
   { id: "pending", label: "Pending" },
   { id: "postponed", label: "Postponed" },
@@ -69,16 +81,22 @@ const gap = (from: string, to: string) => {
       : `${Math.round(minutes / 60)} h`;
 };
 const kindLabel = (a: AssistantAction) =>
-  a.kind === "customer_po" ? "Customer PO" : a.issue_type.replace(/_/g, " ");
+  KIND_LABEL[a.kind] ?? a.issue_type.replace(/_/g, " ");
 
 export function AssistantInbox({
   onOpenEmail,
   onOpenRecord,
+  onDraftQuotation,
 }: {
   onOpenEmail: (messageId: string) => void;
   onOpenRecord: (type: string, id: string) => void;
+  onDraftQuotation: (prefill: QuotationPrefill) => void;
 }) {
   const [tab, setTab] = useState<ActionTab>("pending");
+  const [briefing, setBriefing] = useState(false);
+  const [kind, setKind] = useState("");
+  const [search, setSearch] = useState("");
+  const [stages, setStages] = useState<Map<string, string>>(new Map());
   const [actions, setActions] = useState<AssistantAction[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -88,6 +106,7 @@ export function AssistantInbox({
   const load = useCallback(async () => {
     try {
       setActions(await listActions(tab));
+      setStages(await listStages().catch(() => new Map()));
       setError("");
     } catch (err) {
       setError(
@@ -104,6 +123,15 @@ export function AssistantInbox({
   }, [load]);
 
   const selected = actions.find((a) => a.id === selectedId) ?? null;
+  const needle = search.trim().toLowerCase();
+  const shown = actions.filter(
+    (a) =>
+      (!kind || a.kind === kind) &&
+      (!needle ||
+        `${a.summary} ${kindLabel(a)} ${a.matched_records.map((r) => r.label).join(" ")}`
+          .toLowerCase()
+          .includes(needle)),
+  );
   const open = (a: AssistantAction) => {
     setSelectedId(a.id);
     if (currentUser && !a.read_by.includes(currentUser.id)) {
@@ -134,10 +162,11 @@ export function AssistantInbox({
           <Button
             key={t.id}
             role="tab"
-            aria-selected={tab === t.id}
+            aria-selected={!briefing && tab === t.id}
             size="sm"
-            variant={tab === t.id ? "default" : "outline"}
+            variant={!briefing && tab === t.id ? "default" : "outline"}
             onClick={() => {
+              setBriefing(false);
               setTab(t.id);
               setSelectedId(null);
               setLoading(true);
@@ -146,22 +175,72 @@ export function AssistantInbox({
             {t.label}
           </Button>
         ))}
+        <Button
+          role="tab"
+          aria-selected={briefing}
+          size="sm"
+          variant={briefing ? "default" : "outline"}
+          onClick={() => setBriefing(true)}
+        >
+          Briefing
+        </Button>
       </div>
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}
         </p>
       )}
-      <div className="grid gap-3 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+      {briefing && (
+        <Briefing
+          onOpen={(type, id) => {
+            if (type === "email") return onOpenEmail(id);
+            if (type !== "action") return onOpenRecord(type, id);
+            setBriefing(false);
+            setTab("pending");
+            setKind("");
+            setSearch("");
+            setSelectedId(id);
+          }}
+        />
+      )}
+      {!briefing && (
+        <div className="flex flex-wrap gap-1.5">
+          <select
+            aria-label="Category"
+            className="h-9 rounded-md border border-input bg-background px-2 text-sm"
+            value={kind}
+            onChange={(e) => setKind(e.target.value)}
+          >
+            <option value="">All categories</option>
+            {Object.entries(KIND_LABEL).map(([id, label]) => (
+              <option key={id} value={id}>
+                {label}
+              </option>
+            ))}
+            <option value="alert">Other alerts</option>
+          </select>
+          <Input
+            type="search"
+            aria-label="Search items"
+            placeholder="Search"
+            className="h-9 w-full sm:w-64"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+      )}
+      <div
+        className={`${briefing ? "hidden" : "grid"} gap-3 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]`}
+      >
         <ul className={`space-y-1.5 ${selected ? "hidden lg:block" : ""}`}>
-          {!loading && !actions.length && !error && (
+          {!loading && !shown.length && !error && (
             <li className="rounded-md border border-border p-4 text-sm text-muted-foreground">
               {tab === "pending"
                 ? "Nothing is waiting for you."
                 : "Nothing here."}
             </li>
           )}
-          {actions.map((a) => {
+          {shown.map((a) => {
             const unread =
               tab !== "history" &&
               currentUser &&
@@ -183,6 +262,9 @@ export function AssistantInbox({
                     </span>
                     {a.assigned_to === currentUser?.id && <span>· yours</span>}
                     {a.due_date && <span>· due {a.due_date}</span>}
+                    {stages.get(a.id) && (
+                      <span>· {STAGE_LABEL[stages.get(a.id)!]}</span>
+                    )}
                     {unread && (
                       <span className="ml-auto font-semibold text-primary">
                         New
@@ -199,10 +281,12 @@ export function AssistantInbox({
             );
           })}
         </ul>
-        {selected && (
+        {selected && !briefing && (
           <Detail
             key={selected.id}
             action={selected}
+            stage={stages.get(selected.id)}
+            onDraftQuotation={onDraftQuotation}
             onBack={() => setSelectedId(null)}
             onChanged={() => {
               void load();
@@ -219,12 +303,16 @@ export function AssistantInbox({
 
 function Detail({
   action,
+  stage,
   onBack,
   onChanged,
   onOpenEmail,
   onOpenRecord,
+  onDraftQuotation,
 }: {
   action: AssistantAction;
+  stage?: string;
+  onDraftQuotation: (prefill: QuotationPrefill) => void;
   onBack: () => void;
   onChanged: () => void;
   onOpenEmail: (messageId: string) => void;
@@ -247,6 +335,12 @@ function Detail({
     useState<Awaited<ReturnType<typeof messageTiming>>>(null);
   const open = action.status === "new" || action.status === "acknowledged";
   const messageId = action.email_message_id;
+  const [draft, setDraft] = useState<{
+    to?: string[];
+    subject?: string;
+    body: string;
+    isNew?: boolean;
+  } | null>(null);
 
   useEffect(() => {
     void listAssignees(action.email_account_id)
@@ -465,6 +559,28 @@ function Detail({
 
       {action.kind === "customer_po" && action.details.po && open && email && (
         <PoReview action={action} email={email} onDone={onChanged} />
+      )}
+
+      {action.kind !== "customer_po" && action.kind !== "alert" && (
+        <ItemReview
+          action={action}
+          email={email}
+          stage={stage}
+          onDone={onChanged}
+          onDraftQuotation={onDraftQuotation}
+          onOpenRecord={onOpenRecord}
+          onReply={setDraft}
+        />
+      )}
+      {draft && (
+        <EmailComposerDialog
+          docs={NO_DOCS}
+          files={NO_FILES}
+          mode={draft.isNew ? "new" : "reply"}
+          initialSource={draft.isNew ? undefined : (email ?? undefined)}
+          initialDraft={draft}
+          onClose={() => setDraft(null)}
+        />
       )}
 
       {messageId && (

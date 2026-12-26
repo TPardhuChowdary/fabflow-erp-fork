@@ -16,6 +16,7 @@ import { Layout } from "./components/Layout";
 import { QuotationPrintView } from "./components/QuotationPrintView";
 import { DrawingEditorPage } from "./drawingEditor/pages/DrawingEditorPage";
 import { useSupabaseHydration } from "./hooks/useSupabaseHydration";
+import type { QuotationPrefill } from "./lib/assistantWorkflows";
 import { getTenderDocumentSignedUrl } from "./lib/tendersApi";
 import { AgentPage } from "./pages/AgentPage";
 import type { AiChatEntry } from "./pages/AgentPage";
@@ -122,6 +123,8 @@ function AppInner() {
     highlightId?: string;
     /** Quotations "Create Invoice": the Invoices page opens a draft from it. */
     draftFromQuotationId?: string;
+    /** Assistant Inbox "Create quotation draft". */
+    quotationPrefill?: QuotationPrefill;
   } | null>(null);
   // Workspaces feature (see chat) — pushRecent is called from the one
   // navigateToRecord chokepoint below. The visible sidebar Workspaces
@@ -471,6 +474,11 @@ function AppInner() {
       case "quotations":
         return (
           <Quotations
+            prefill={
+              page === "quotations"
+                ? moduleNavContext?.quotationPrefill
+                : undefined
+            }
             highlightQuotationId={
               page === "quotations" ? moduleNavContext?.highlightId : undefined
             }
@@ -721,14 +729,27 @@ function AppInner() {
               setModuleNavContext({ highlightId: id });
               setPage("email-center");
             }}
-            onOpenRecord={(type, id) =>
+            onDraftQuotation={(quotationPrefill) => {
+              setModuleNavContext({ quotationPrefill });
+              setPage("quotations");
+            }}
+            onOpenRecord={(type, id) => {
+              // records with a list page but no single-record view
+              const list = {
+                payable: "payables",
+                company_po: "company-po",
+                drawing: "drawing-editor",
+              }[type] as Page | undefined;
+              if (list) return setPage(list);
               navigateToRecord(
-                (type === "customer_po"
-                  ? "purchaseOrder"
-                  : type) as WorkspaceRecordType,
+                ({
+                  customer_po: "purchaseOrder",
+                  delivery_challan: "deliveryChallan",
+                  job_card: "jobCard",
+                }[type] ?? type) as WorkspaceRecordType,
                 id,
-              )
-            }
+              );
+            }}
           />
         );
       case "company-documents":

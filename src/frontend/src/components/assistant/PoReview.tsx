@@ -65,7 +65,7 @@ const line = (i?: {
 });
 
 /** The email's PDFs and images, in the form a customer PO keeps its files. */
-async function emailFiles(
+export async function emailFiles(
   messageId: string,
 ): Promise<{ files: PurchaseAttachment[]; skipped: string[] }> {
   const listed = await listEmailAttachments(messageId);

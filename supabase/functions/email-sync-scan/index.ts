@@ -174,5 +174,26 @@ async function handle(req: Request): Promise<Response> {
     },
   );
 
+  // New mail: analyse it now instead of at the monitor's next scheduled run, which stays as
+  // the recovery path. The monitor's per-mailbox lock keeps the two from overlapping.
+  const monitorSecret = Deno.env.get("EMAIL_MONITOR_SECRET");
+  const arrived = summary.results.find((r) => (r.newMessages ?? 0) > 0);
+  if (arrived && monitorSecret) {
+    const headers = new Headers({ "Content-Type": "application/json", "x-monitor-secret": monitorSecret });
+    for (const name of ["authorization", "apikey"]) {
+      const value = req.headers.get(name);
+      if (value) headers.set(name, value);
+    }
+    const call = fetch(`${SUPABASE_URL}/functions/v1/email-monitor`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ emailAccountId: arrived.emailAccountId }),
+    }).then((res) => res.ok || console.error(`[email-sync-scan] monitor trigger ${res.status}`))
+      .catch((err) => console.error("[email-sync-scan] monitor trigger failed", err?.message));
+    // keep the call alive after this response has been sent
+    // deno-lint-ignore no-explicit-any
+    (globalThis as any).EdgeRuntime?.waitUntil(call);
+  }
+
   return jsonResponse({ ...summary, recovered }, 200);
 }

@@ -26,6 +26,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { type QuotationPrefill, linkQuotation } from "@/lib/assistantWorkflows";
 import {
   allocateDocumentNumber,
   renameDocumentNumber,
@@ -168,6 +169,8 @@ interface QuotationsProps {
    * quotation (App.tsx routes to the Invoices form) — nothing is created, and
    * no number used, until that draft is saved. */
   onCreateInvoiceDraft?: (quotationId: string) => void;
+  /** An unsaved draft filled from an enquiry email. Prices are left at zero. */
+  prefill?: QuotationPrefill;
 }
 
 export function Quotations({
@@ -176,6 +179,7 @@ export function Quotations({
   onViewDeliveryChallan,
   onViewInvoice,
   onCreateInvoiceDraft,
+  prefill,
 }: QuotationsProps = {}) {
   const {
     quotations,
@@ -317,6 +321,39 @@ export function Quotations({
   const [convertToDcTarget, setConvertToDcTarget] = useState<Quotation | null>(
     null,
   );
+
+  // the enquiry this unsaved draft came from, until it is saved or closed
+  const [fromEnquiry, setFromEnquiry] = useState<QuotationPrefill | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: once per enquiry
+  useEffect(() => {
+    if (!prefill) return;
+    const hsn = resolveHsn(null, settings);
+    const base = emptyForm(settings.quotationTerms || "", hsn);
+    setForm({
+      ...base,
+      customerId: prefill.customerId,
+      lineItems: prefill.lines.length
+        ? prefill.lines.map((l) => ({
+            ...newItem(hsn),
+            desc: l.desc,
+            qty: l.qty,
+          }))
+        : base.lineItems,
+    });
+    setEditMode(false);
+    setEditingId(null);
+    setRevisionMode(false);
+    setForceEdit(false);
+    setFromEnquiry(prefill);
+    setOpen(true);
+    const unknown = prefill.lines.filter((l) => !l.qty).length;
+    if (unknown) toast.info(`${unknown} line(s) had no quantity in the email.`);
+  }, [prefill?.alertId]);
+
+  // closing the form forgets the enquiry, so a later quotation is not linked to it
+  useEffect(() => {
+    if (!open) setFromEnquiry(null);
+  }, [open]);
 
   useEffect(() => {
     if (!highlightQuotationId) return;
@@ -812,6 +849,16 @@ export function Quotations({
         }
         const newQuotation = createResult.data;
         addQuotation(newQuotation);
+        if (fromEnquiry)
+          await linkQuotation(
+            { ...fromEnquiry, customerId: newQuotation.customerId },
+            newQuotation.id,
+            newQuotation.qtNo,
+          ).catch(() =>
+            toast.error(
+              "Quotation saved, but it was not linked to the enquiry. Link it from the Assistant Inbox.",
+            ),
+          );
 
         // Every quotation always has Revision 1.
         const revResult = await createQuotationRevisionRemote({

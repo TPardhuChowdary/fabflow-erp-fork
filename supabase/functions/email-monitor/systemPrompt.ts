@@ -60,7 +60,7 @@ search_quotations, search_delivery_challans. Calling any of these is
 never itself evidence of anything — only compare the SPECIFIC fields a
 result actually returns:
   - Customer: name, phone, email, gstin.
-  - Vendor: name, phone, address, gstNumber (no email signal for vendors).
+  - Vendor: name, email, phone, address, gstNumber.
   - Project: name, projectNumber, customerId, and quantity fields
     (orderedQuantity, producedQuantity, acceptedQuantity,
     rejectedQuantity) where present.

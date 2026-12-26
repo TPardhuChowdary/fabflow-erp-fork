@@ -89,6 +89,7 @@ interface ResponsesFunctionTool {
   name: string;
   description: string;
   parameters: unknown;
+  strict: false;
 }
 
 interface ResponsesOutputMessageItem {
@@ -271,6 +272,9 @@ export class OpenAIProvider implements ChatProvider {
       name: t.name,
       description: t.description,
       parameters: t.input_schema,
+      // Left unset, Responses rewrites the schema into strict mode: every optional field
+      // becomes required, and the model fills what was never said with something made up.
+      strict: false,
     }));
 
     const body = JSON.stringify({

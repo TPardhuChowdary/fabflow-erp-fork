@@ -29,6 +29,7 @@ import {
   verifyAndClassify,
 } from "./customerPo.ts";
 import { LOOKUPS } from "./erpLookups.ts";
+import { ITEM_PROMPT, type ItemProposal, parseItemProposal, PROPOSE_ITEM_TOOL, recordItem } from "./proposeItem.ts";
 import { MONITOR_SYSTEM_PROMPT } from "./systemPrompt.ts";
 import { MONITOR_TOOLS } from "./tools.ts";
 
@@ -116,6 +117,7 @@ export interface RunCounters {
 export type ConclusionResult =
   | { ok: true; outcome: AnalysisOutcome }
   | { ok: true; outcome: { kind: "customer_po"; po: PoProposal } }
+  | { ok: true; outcome: { kind: "item"; item: ItemProposal } }
   | { ok: false; reason: string; transient?: boolean };
 
 /** Reading files needs storage and the mailbox, so index.ts supplies it. */
@@ -137,7 +139,7 @@ export async function analyzeOneMessage(
   for (let iter = 0; iter < MAX_TOOL_ITERATIONS; iter++) {
     let response;
     try {
-      response = await provider.complete({ system: MONITOR_SYSTEM_PROMPT + CUSTOMER_PO_PROMPT, messages, tools: MONITOR_TOOLS });
+      response = await provider.complete({ system: MONITOR_SYSTEM_PROMPT + CUSTOMER_PO_PROMPT + ITEM_PROMPT, messages, tools: MONITOR_TOOLS });
     } catch (err) {
       return { ok: false, reason: err instanceof Error ? err.message : "LLM call failed.", transient: true };
     }
@@ -167,6 +169,13 @@ export async function analyzeOneMessage(
       const po = parsePoProposal(order.input ?? {});
       if (!po) return { ok: false, reason: "propose_customer_po requires a summary." };
       return { ok: true, outcome: { kind: "customer_po", po } };
+    }
+
+    const proposed = toolUses.find((t) => t.name === PROPOSE_ITEM_TOOL);
+    if (proposed) {
+      const item = parseItemProposal(proposed.input ?? {});
+      if (!item) return { ok: false, reason: "propose_item requires a kind and a summary." };
+      return { ok: true, outcome: { kind: "item", item } };
     }
 
     const conclusion = toolUses.find((t) => t.name === CREATE_ALERT_TOOL || t.name === MARK_NO_ALERT_TOOL);
@@ -288,7 +297,7 @@ export async function processMailbox(
             summary: `Could not read this email automatically: ${full.subject || "(no subject)"}`,
             matched_records: [],
             details: {},
-            recommended_action: "Open the email and its attachments. It may be a purchase order.",
+            recommended_action: "Open the email and its attachments. It may be an order, enquiry or complaint.",
           });
           if (error && error.code !== "23505") continue; // try again next run
           counters.alertsCreated++;
@@ -299,8 +308,10 @@ export async function processMailbox(
     }
 
     const outcome = result.outcome;
-    if (outcome.kind === "customer_po") {
-      const saved = await recordCustomerPo(serviceClient, account, full.id, outcome.po, opened);
+    if (outcome.kind === "customer_po" || outcome.kind === "item") {
+      const saved = outcome.kind === "item"
+        ? await recordItem(serviceClient, account, full.id, outcome.item, opened)
+        : await recordCustomerPo(serviceClient, account, full.id, outcome.po, opened);
       if (saved === "failed") counters.failures++;
       else {
         counters.analyzed++;

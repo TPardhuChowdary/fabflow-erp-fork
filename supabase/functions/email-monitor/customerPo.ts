@@ -37,20 +37,20 @@ export interface PoProposal {
   summary: string;
 }
 
-const str = (v: unknown, max = 500): string | null =>
+export const str = (v: unknown, max = 500): string | null =>
   typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null;
-const day = (v: unknown): string | null => {
+export const day = (v: unknown): string | null => {
   const s = str(v, 10);
   if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return null;
   const d = new Date(`${s}T00:00:00Z`);
   return !Number.isNaN(d.getTime()) && d.toISOString().startsWith(s) ? s : null;
 };
-const num = (v: unknown): number | null => {
+export const num = (v: unknown): number | null => {
   const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v.replace(/,/g, "")) : NaN;
   // 0 is treated as not stated (the person can type it for a free line)
   return Number.isFinite(n) && n > 0 ? n : null;
 };
-const candidates = (v: unknown): Candidate[] =>
+export const candidates = (v: unknown): Candidate[] =>
   (Array.isArray(v) ? v : [])
     .map((c) => ({ id: str(c?.id, 60) ?? "", reason: str(c?.reason, 200) ?? "" }))
     .filter((c) => c.id)

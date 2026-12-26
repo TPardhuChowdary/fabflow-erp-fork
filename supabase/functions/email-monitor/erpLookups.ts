@@ -86,22 +86,29 @@ export async function searchVendors(
   organizationId: string,
   query: string,
 ): Promise<LookupRecord[]> {
-  // Deliberately not selecting/exposing vendors.email as a match signal
-  // — Phase 6's own established MATCHING guidance treats vendors as
-  // having no email signal (name/phone/address/gstin only); this keeps
-  // the monitor consistent with that documented behavior rather than
-  // introducing a signal the interactive Agent doesn't use.
-  const { data } = await client
+  let { data } = await client
     .from("vendors")
-    .select("id, name, phone, address, gstin")
+    .select("id, name, email, phone, address, gstin")
     .eq("organization_id", organizationId)
-    .or(`name.ilike.${like(query)},gstin.ilike.${like(query)}`)
+    .or(`name.ilike.${like(query)},email.ilike.${like(query)},gstin.ilike.${like(query)}`)
     .limit(MAX_RESULTS);
+  // addresses a person confirmed earlier are kept on the vendor, as for customers
+  const needle = query.trim().toLowerCase();
+  if (!(data ?? []).length && /[@.]/.test(needle)) {
+    const all = await client
+      .from("vendors")
+      .select("id, name, email, phone, address, gstin, emails")
+      .eq("organization_id", organizationId)
+      .limit(1000);
+    data = (all.data ?? [])
+      .filter((r: Record<string, unknown>) => JSON.stringify(r.emails ?? []).toLowerCase().includes(needle))
+      .slice(0, MAX_RESULTS);
+  }
   return (data ?? []).map((r: Record<string, unknown>) => ({
     type: "vendor",
     id: r.id as string,
     label: r.name as string,
-    fields: { name: r.name, phone: r.phone, address: r.address, gstNumber: r.gstin },
+    fields: { name: r.name, email: r.email, phone: r.phone, address: r.address, gstNumber: r.gstin },
   }));
 }
 

@@ -245,6 +245,8 @@ export interface AssistantSettings {
   workStart: number;
   workEnd: number;
   escalateTo: string | null;
+  /** HH:MM, India time: when the day's briefing is announced in the app. */
+  briefingTime: string;
 }
 
 export async function getAssistantSettings(): Promise<AssistantSettings> {

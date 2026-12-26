@@ -77,6 +77,7 @@ import { ProjectTimelineCard } from "../components/ProjectTimelineCard";
 import { StatusBadge } from "../components/StatusBadge";
 import { VendorSelect } from "../components/VendorSelect";
 import { WorkDrawingPreviewDialog } from "../components/WorkDrawingPreviewDialog";
+import { ProjectOpenComplaints } from "../components/assistant/ProjectCorrespondence";
 import { getChildDrawings } from "../drawingEditor/api/drawings";
 import { DrawingTreeRow } from "../drawingEditor/components/DrawingTreeNode";
 import { buildDrawingSubtree } from "../drawingEditor/lib/drawingTree";
@@ -204,6 +205,8 @@ interface Props {
   onViewInventoryUsage?: (usageId: string) => void;
   onViewPurchaseOrder?: (purchaseOrderId: string) => void;
   onViewDeliveryChallan?: (deliveryChallanId: string) => void;
+  /** Land on this tab (e.g. QMS, from a customer complaint). */
+  initialTab?: string;
 }
 
 const fmt = (n: number) => `₹${n.toLocaleString("en-IN")}`;
@@ -626,6 +629,7 @@ export function ProjectDetail({
   onViewInventoryUsage,
   onViewPurchaseOrder,
   onViewDeliveryChallan,
+  initialTab,
 }: Props) {
   const {
     projects,
@@ -1328,7 +1332,7 @@ export function ProjectDetail({
   // switching which section is mounted never resets it — unsaved input
   // (e.g. a half-filled Internal Costing row) survives a round trip to
   // another tab and back, same as it always has.
-  const [activeTab, setActiveTab] = useState("overview");
+  const [activeTab, setActiveTab] = useState(initialTab ?? "overview");
   const scrollToSection = (id: string) => {
     setActiveTab(id);
     // The newly-mounted section starts at the top of #main-content's
@@ -6479,6 +6483,7 @@ export function ProjectDetail({
           {/* Tab — QMS (Phase 32, Task #175) */}
           {activeTab === "qms" && (
             <section id="section-qms" className="mt-4 scroll-mt-24">
+              <ProjectOpenComplaints projectId={projectId} />
               <ProjectQmsInspectionsTab projectId={projectId} />
             </section>
           )}

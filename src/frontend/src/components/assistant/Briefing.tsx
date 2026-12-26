@@ -1,6 +1,7 @@
 // The daily briefing, counted from records (no AI), and its timing preferences.
 
 import { useAuth } from "@/AuthContext";
+import { markBriefingRead } from "@/components/assistant/useBriefingNotice";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -28,7 +29,10 @@ export function Briefing({
 
   useEffect(() => {
     void getBriefing()
-      .then(setRows)
+      .then((found) => {
+        setRows(found);
+        void markBriefingRead(); // seen: do not announce it again today
+      })
       .catch((e) => setError(e.message));
   }, []);
 
@@ -154,6 +158,19 @@ function Timing() {
           60,
         )}
         {number("briefingDays", "Briefing looks ahead (days)", 60)}
+        <label htmlFor="timing-briefingTime" className="space-y-1">
+          <span className="text-xs text-muted-foreground">
+            Announce the daily briefing at (India time)
+          </span>
+          <Input
+            id="timing-briefingTime"
+            type="time"
+            value={s.briefingTime}
+            onChange={(e) =>
+              setS({ ...s, briefingTime: e.target.value || "09:00" })
+            }
+          />
+        </label>
         {number("workStart", "Work starts (hour, India)", 23)}
         {number("workEnd", "Work ends (hour, India)", 24)}
         <label className="space-y-1">

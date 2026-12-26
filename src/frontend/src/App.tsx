@@ -193,6 +193,7 @@ function AppInner() {
       page !== "job-cards" &&
       page !== "purchase-orders" &&
       page !== "email-center" &&
+      page !== "project-detail" &&
       moduleNavContext
     ) {
       setModuleNavContext(null);
@@ -404,6 +405,7 @@ function AppInner() {
         return (
           <ProjectDetail
             projectId={selectedProjectId}
+            initialTab={moduleNavContext?.tab === "qms" ? "qms" : undefined}
             onBack={() => setPage("projects")}
             onGenerateReport={(id, name) => {
               setExportContext({ type: "project", id, name });
@@ -741,6 +743,10 @@ function AppInner() {
                 drawing: "drawing-editor",
               }[type] as Page | undefined;
               if (list) return setPage(list);
+              if (type === "project_qms") {
+                navigateToRecord("project", id);
+                return setModuleNavContext({ tab: "qms" });
+              }
               navigateToRecord(
                 ({
                   customer_po: "purchaseOrder",

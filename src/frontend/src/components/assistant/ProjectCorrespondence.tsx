@@ -2,10 +2,12 @@
 // conversations. Only mailboxes the reader may see appear (the database decides).
 
 import { useAuth } from "@/AuthContext";
+import { Button } from "@/components/ui/button";
 import type { AssistantAction } from "@/lib/assistantApi";
 import { KIND_LABEL, projectItems } from "@/lib/assistantWorkflows";
 import { getSupabase, isSupabaseConfigured } from "@/lib/supabaseClient";
-import { canView } from "@/permissions";
+import { canView, hasPermission } from "@/permissions";
+import { useQmsStore } from "@/qms/store/useQmsStore";
 import { useEffect, useState } from "react";
 
 interface Mail {
@@ -86,6 +88,82 @@ export function ProjectCorrespondence({ projectId }: { projectId: string }) {
             {m.excerpt}
           </p>
         </details>
+      ))}
+    </div>
+  );
+}
+
+/** A complaint's link into the existing QMS: that project's inspections, and the way there. */
+export function ProjectQuality({
+  projectId,
+  onOpen,
+}: {
+  projectId: string;
+  onOpen: () => void;
+}) {
+  const { currentUser } = useAuth();
+  const all = useQmsStore((s) => s.projectQmsInspections);
+  if (!currentUser || !hasPermission(currentUser, "inspection_sheets.view"))
+    return null;
+  const inspections = all.filter((i) => i.projectId === projectId);
+  return (
+    <div className="space-y-1 rounded-md border border-border p-2">
+      <p className="text-xs font-semibold">Quality inspections (QMS)</p>
+      {inspections.length ? (
+        <ul className="text-xs">
+          {inspections.map((i) => (
+            <li
+              key={i.id}
+              className={i.status === "Failed" ? "text-destructive" : ""}
+            >
+              {i.libraryInspectionName} · {i.status}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="text-xs text-muted-foreground">
+          None set up for this project yet.
+        </p>
+      )}
+      <p className="text-xs text-muted-foreground">
+        Record the failure and its corrective action there.
+      </p>
+      <Button size="sm" variant="outline" onClick={onOpen}>
+        Open QMS for this project
+      </Button>
+    </div>
+  );
+}
+
+/** Shown above a project's QMS inspections, so quality staff see what the customer reported. */
+export function ProjectOpenComplaints({ projectId }: { projectId: string }) {
+  const [open, setOpen] = useState<AssistantAction[]>([]);
+  useEffect(() => {
+    void projectItems(projectId)
+      .then((found) =>
+        setOpen(
+          found.filter(
+            (a) =>
+              a.kind === "complaint" &&
+              a.status !== "resolved" &&
+              a.status !== "rejected",
+          ),
+        ),
+      )
+      .catch(() => setOpen([]));
+  }, [projectId]);
+  if (!open.length) return null;
+  return (
+    <div
+      role="note"
+      className="mb-3 rounded-md border border-destructive/40 bg-destructive/10 p-2 text-sm"
+    >
+      <p className="font-semibold">Open customer complaints</p>
+      {open.map((a) => (
+        <p key={a.id} className="break-words">
+          {a.summary}
+          {a.due_date ? ` · resolve by ${a.due_date}` : ""}
+        </p>
       ))}
     </div>
   );

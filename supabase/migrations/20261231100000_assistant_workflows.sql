@@ -60,7 +60,7 @@ returns jsonb language sql stable security definer set search_path to 'public' a
   select jsonb_build_object(
       'followUpDays', 2, 'quoteFollowUpDays', 5, 'briefingDays', 7,
       'workDays', jsonb_build_array(1, 2, 3, 4, 5, 6), 'workStart', 9, 'workEnd', 18,
-      'escalateTo', null)
+      'escalateTo', null, 'briefingTime', '09:00')
     || coalesce((select s.setting_value from company_settings s
                  where s.organization_id = p_org and s.setting_key = 'assistant_settings'), '{}')
   where p_org = coalesce(current_organization_id(), p_org)
@@ -124,6 +124,17 @@ language sql stable security invoker set search_path to 'public' as $$
 $$;
 revoke all on function public.enquiry_lifecycle() from public, anon;
 grant execute on function public.enquiry_lifecycle() to authenticated;
+
+-- The day each person last saw the briefing, so it is announced once a day on any device.
+create table public.assistant_briefing_reads (
+  user_id uuid primary key default auth.uid() references public.profiles(id) on delete cascade,
+  day date not null
+);
+alter table public.assistant_briefing_reads enable row level security;
+create policy assistant_briefing_reads_own on public.assistant_briefing_reads
+  for all to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+revoke all on public.assistant_briefing_reads from anon;
+grant select, insert, update on public.assistant_briefing_reads to authenticated;
 
 -- The briefing: computed from records, so it costs no AI and states nothing unrecorded.
 -- Invoker rights: every section shows only what the reader may already see.

@@ -5,6 +5,11 @@
 // unchanged). Every real module, route, and permission check that existed
 // before this phase still exists, unchanged — only the shell around them
 // changed shape.
+import {
+  markBriefingRead,
+  openBriefing,
+  useBriefingNotice,
+} from "@/components/assistant/useBriefingNotice";
 import { useUnreadActions } from "@/components/assistant/useUnreadActions";
 import { MailboxNotice } from "@/components/email/MailboxNotice";
 import { Button } from "@/components/ui/button";
@@ -219,6 +224,7 @@ export function Layout({
   // canView() check as before; nothing here can grant or remove access.
   const orderedGroups = getRoleOrderedGroups(currentUser?.role, navGroups);
   const unreadActions = useUnreadActions();
+  const briefingNotice = useBriefingNotice();
   const visibleGroups = orderedGroups.filter(isGroupVisible);
 
   // Flattened for the collapsed 56px icon-rail state, where group headers
@@ -702,6 +708,30 @@ export function Layout({
                 onClick={() => onNavigate("assistant-inbox")}
               >
                 Open Assistant Inbox
+              </button>
+            </output>
+          )}
+          {briefingNotice && (
+            <output className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-primary/40 bg-primary/10 px-3 py-2 text-sm">
+              <span className="w-full min-w-0 break-words sm:w-auto sm:flex-1">
+                <strong>Daily briefing.</strong> {briefingNotice}
+              </span>
+              <button
+                type="button"
+                className="font-medium underline"
+                onClick={() => {
+                  openBriefing();
+                  onNavigate("assistant-inbox");
+                }}
+              >
+                View briefing
+              </button>
+              <button
+                type="button"
+                className="text-muted-foreground underline"
+                onClick={() => void markBriefingRead()}
+              >
+                Dismiss
               </button>
             </output>
           )}

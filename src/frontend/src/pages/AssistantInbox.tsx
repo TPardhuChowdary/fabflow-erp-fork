@@ -5,6 +5,11 @@ import { EmailHtmlFrame } from "@/components/EmailHtmlFrame";
 import { Briefing } from "@/components/assistant/Briefing";
 import { ItemReview } from "@/components/assistant/ItemReview";
 import { PoReview } from "@/components/assistant/PoReview";
+import {
+  briefingRequested,
+  clearBriefingRequest,
+  onOpenBriefing,
+} from "@/components/assistant/useBriefingNotice";
 import { ConversationBar } from "@/components/email/ConversationBar";
 import EmailComposerDialog from "@/components/share/EmailComposerDialog";
 import { Button } from "@/components/ui/button";
@@ -93,7 +98,11 @@ export function AssistantInbox({
   onDraftQuotation: (prefill: QuotationPrefill) => void;
 }) {
   const [tab, setTab] = useState<ActionTab>("pending");
-  const [briefing, setBriefing] = useState(false);
+  const [briefing, setBriefing] = useState(briefingRequested);
+  useEffect(() => {
+    clearBriefingRequest();
+    return onOpenBriefing(() => setBriefing(true));
+  }, []);
   const [kind, setKind] = useState("");
   const [search, setSearch] = useState("");
   const [stages, setStages] = useState<Map<string, string>>(new Map());

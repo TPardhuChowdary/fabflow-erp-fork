@@ -3,6 +3,7 @@
 // already owns it, with that module's permission.
 
 import { useAuth } from "@/AuthContext";
+import { ProjectQuality } from "@/components/assistant/ProjectCorrespondence";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { uploadDrawing } from "@/drawingEditor/api/drawings";
@@ -535,6 +536,12 @@ export function ItemReview({
                   onChange={(e) => setResolution(e.target.value)}
                 />
               </label>
+            )}
+            {item.kind === "complaint" && projectId && (
+              <ProjectQuality
+                projectId={projectId}
+                onOpen={() => onOpenRecord("project_qms", projectId)}
+              />
             )}
             <div className="flex flex-wrap gap-1.5">
               <Button

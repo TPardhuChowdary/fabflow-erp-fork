@@ -51,7 +51,7 @@ import {
   X,
 } from "lucide-react";
 import { ShieldOff } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { toast } from "sonner";
@@ -351,8 +351,11 @@ export function Quotations({
   }, [prefill?.alertId]);
 
   // closing the form forgets the enquiry, so a later quotation is not linked to it
+  // (on closing only: on first render the form is not open yet)
+  const wasOpen = useRef(false);
   useEffect(() => {
-    if (!open) setFromEnquiry(null);
+    if (wasOpen.current && !open) setFromEnquiry(null);
+    wasOpen.current = open;
   }, [open]);
 
   useEffect(() => {

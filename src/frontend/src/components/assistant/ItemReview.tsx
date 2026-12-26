@@ -49,6 +49,7 @@ export interface ReviewProps {
     subject?: string;
     body: string;
     isNew?: boolean;
+    accountId?: string;
   }) => void;
 }
 
@@ -124,6 +125,7 @@ export function ItemReview({
                 onReply({
                   ...followUpDraft(d, String(settings?.companyName ?? "")),
                   isNew: true,
+                  accountId: action.email_account_id,
                 })
               }
             >

@@ -205,28 +205,32 @@ export function AssistantInbox({
       )}
       {!briefing && (
         <div className="flex flex-wrap gap-1.5">
-          <select
-            aria-label="Category"
-            className="h-9 rounded-md border border-input bg-background px-2 text-sm"
-            value={kind}
-            onChange={(e) => setKind(e.target.value)}
-          >
-            <option value="">All categories</option>
-            {Object.entries(KIND_LABEL).map(([id, label]) => (
-              <option key={id} value={id}>
-                {label}
-              </option>
-            ))}
-            <option value="alert">Other alerts</option>
-          </select>
-          <Input
-            type="search"
-            aria-label="Search items"
-            placeholder="Search"
-            className="h-9 w-full sm:w-64"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+          <div className="w-48">
+            <select
+              aria-label="Category"
+              className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+              value={kind}
+              onChange={(e) => setKind(e.target.value)}
+            >
+              <option value="">All categories</option>
+              {Object.entries(KIND_LABEL).map(([id, label]) => (
+                <option key={id} value={id}>
+                  {label}
+                </option>
+              ))}
+              <option value="alert">Other alerts</option>
+            </select>
+          </div>
+          <div className="w-full sm:w-64">
+            <Input
+              type="search"
+              aria-label="Search items"
+              placeholder="Search"
+              className="h-9"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
         </div>
       )}
       <div
@@ -253,7 +257,7 @@ export function AssistantInbox({
                   aria-current={a.id === selectedId || undefined}
                   className={`w-full rounded-md border p-2.5 text-left text-sm hover:bg-muted/50 ${a.id === selectedId ? "border-primary" : "border-border"}`}
                 >
-                  <span className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
                     <span
                       className={`h-2 w-2 rounded-full ${TONE[a.severity]}`}
                     />
@@ -340,6 +344,7 @@ function Detail({
     subject?: string;
     body: string;
     isNew?: boolean;
+    accountId?: string;
   } | null>(null);
 
   useEffect(() => {
@@ -403,7 +408,7 @@ function Detail({
   const name = (id: unknown) =>
     people.find((p) => p.id === id)?.name ?? "someone";
   // once dealt with, the suggested projects are noise: show what was chosen
-  const records = [
+  const allRecords = [
     ...action.matched_records
       .filter((r) => open || r.type !== "project")
       .map((r) => ({
@@ -430,6 +435,11 @@ function Detail({
         ]
       : []),
   ];
+  // a confirmed project is also a suggested one: one button, the named one
+  const records = allRecords.filter(
+    (r, i) =>
+      allRecords.findIndex((x) => x.type === r.type && x.id === r.id) === i,
+  );
 
   return (
     <section className="min-w-0 space-y-3 rounded-md border border-border p-3">

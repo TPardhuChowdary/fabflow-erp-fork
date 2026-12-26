@@ -269,7 +269,7 @@ export async function recordItem(
   }
 
   const today = new Date(Date.now() + 19_800_000).toISOString().slice(0, 10); // India
-  const prefix = duplicateOf ? "Already recorded: " : item.isRevision || drawingRelation === "revision" ? "Revised: " : drawingRelation === "duplicate" ? "Already filed: " : "";
+  const prefix = duplicateOf ? "Already recorded: " : (item.isRevision || drawingRelation === "revision") && !/^revised/i.test(item.summary) ? "Revised: " : drawingRelation === "duplicate" ? "Already filed: " : "";
   const records = [
     ...(item.customerId ? [{ type: "customer", id: item.customerId, label: item.customerName ?? "Customer" }] : []),
     ...(item.vendorId ? [{ type: "vendor", id: item.vendorId, label: item.vendorName ?? "Vendor" }] : []),

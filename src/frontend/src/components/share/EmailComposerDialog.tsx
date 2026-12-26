@@ -155,7 +155,13 @@ interface Props {
   /** Reply to / forward this message (Email Center) instead of searching for one. */
   initialSource?: EmailMessage;
   /** A suggested draft for the person to edit; nothing is sent until they send it. */
-  initialDraft?: { to?: string[]; subject?: string; body: string };
+  initialDraft?: {
+    to?: string[];
+    subject?: string;
+    body: string;
+    /** The mailbox to send from, when the draft continues one it sent. */
+    accountId?: string;
+  };
 }
 
 export default function EmailComposerDialog({
@@ -249,6 +255,7 @@ export default function EmailComposerDialog({
       setSubject(initialDraft.subject ?? "");
       setBody(initialDraft.body);
       setTo(initialDraft.to ?? []);
+      if (initialDraft.accountId) setFrom(initialDraft.accountId);
       return;
     }
     const what = docs.length === 1 ? first.title : `${docs.length} documents`;
